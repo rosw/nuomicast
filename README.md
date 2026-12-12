@@ -70,52 +70,80 @@ flowchart LR
     F3 --> A3[Artifact: nuomicast-arm64]
 ```
 
-### 配置 Release 签名
+## 🔐 Release 签名
+
+密钥信息已生成本地文件 [app/signing-info.txt](app/signing-info.txt)，包含 keystore 路径、密码、GitHub Actions 4 个 Secrets 值、完整 Base64 串、证书指纹等**所有敏感信息**。
+
+```bash
+# 查看密钥清单
+cat app/signing-info.txt
+```
+
+### 生成签名 keystore（首次）
+
+```bash
+# RSA 2048 / SHA256withRSA / 25 年有效期
+keytool -genkeypair -v \
+  -keystore app/nuomicast-release.jks \
+  -alias nuomicast \
+  -storepass REDACTED \
+  -keypass REDACTED \
+  -keyalg RSA -keysize 2048 \
+  -validity 9125 \
+  -dname "CN=NuomiCast, OU=Dev, O=Nuomi, L=Beijing, ST=Beijing, C=CN"
+```
+
+### 证书指纹（填第三方平台）
+
+```bash
+keytool -list -v -keystore app/nuomicast-release.jks -storepass REDACTED | grep -E "SHA|MD5|Alias|Owner"
+```
+
+### GitHub Actions Secrets
 
 push 到 GitHub 仓库后，去 **Settings → Secrets and variables → Actions** 添加 4 个 secret：
 
 | Secret | 值 |
 |---|---|
-| `KEYSTORE_BASE64` | release keystore 的 Base64 串 (`base64 -i app/nuomicast-release.jks \| tr -d '\n '`) |
-| `KEYSTORE_PASSWORD` | keystore 密码 |
-| `KEY_ALIAS` | key alias |
-| `KEY_PASSWORD` | key 密码 |
+| `KEYSTORE_BASE64` | `signing-info.txt` 底部整行复制（约 3668 字符） |
+| `KEYSTORE_PASSWORD` | `REDACTED` |
+| `KEY_ALIAS` | `nuomicast` |
+| `KEY_PASSWORD` | `REDACTED` |
 
-**没配 secrets 也不崩**，只是 release 输出未签名的调试版，debug build 不受影响。
+**没配 secrets 也不崩**，只是 release 输出未签名；debug 构建完全不受影响。
 
-## 🔐 Release 签名证书
+### 安全措施
 
-```
-Keystore:   app/nuomicast-release.jks
-Alias:      nuomicast
-有效期:      9125 天 (25 年)
-算法:       RSA 2048 / SHA256withRSA
+| 文件 | 状态 | 说明 |
+|---|---|---|
+| `app/nuomicast-release.jks` | `.gitignore` (`*.jks`) | 私钥本体，绝不能 commit |
+| `app/signing-info.txt` | `.gitignore` (`**/signing-info.txt`) | 密钥清单，含 Base64 串和密码 |
+| `*.keystore` / `*.p12` | `.gitignore` | 统一忽略其他签名文件 |
 
-SHA1:       63:5F:5D:ED:12:96:01:4D:70:6C:F1:54:D2:B5:01:17:E3:F3:BB:95
-SHA256:     01:04:11:B6:C9:69:6F:09:C3:01:09:F0:D5:DD:27:89:44:DB:3B:C2:6F:44:2D:E7:BB:2A:FF:B2:2C:40:03:B1
-```
-
-> **安全提醒**：keystore 文件和密码要存到密码管理器 + GitHub Secrets + 本地文件夹三份，丢了换证书会导致已安装 APP 无法覆盖升级。
+> **⚠️ 丢了 keystore 怎么办？** 已安装用户无法覆盖升级（Android 签名校验），只能当新 APP 重新发布。建议 keystore + signing-info.txt 三份存储：本地 / 密码管理器 / 云盘加密目录。
 
 ## 📂 项目结构
 
 ```
 DroidDLNA/
 ├── app/
-│   ├── build.gradle            # productFlavors (arm32/arm64/full) + CI 签名配置
-│   ├── libs/                   # Cling/Jetty/SLF4j + ExoPlayer/IjkPlayer jar
-│   ├── nuomicast-release.jks   # Release 签名 (已 .gitignore)
+│   ├── build.gradle              # productFlavors (arm32/arm64/full) + CI 签名配置 + signingConfig.release
+│   ├── libs/                     # Cling/Jetty/SLF4j + ExoPlayer/IjkPlayer jar (本地化)
+│   ├── nuomicast-release.jks     # Release 签名私钥 (已 .gitignore)
+│   ├── signing-info.txt          # 密钥清单 + GitHub Actions Secrets 全部信息 (已 .gitignore)
 │   └── src/main/
 │       ├── jniLibs/
-│       │   ├── armeabi-v7a/    # 老电视 IjkPlayer so (32 位)
-│       │   └── arm64-v8a/      # 新盒子 IjkPlayer so (64 位)
+│       │   ├── armeabi-v7a/      # IjkPlayer so — 老电视 32 位
+│       │   └── arm64-v8a/        # IjkPlayer so — 新盒子 64 位
 │       ├── java/com/zxt/dlna/
-│       │   ├── player/         # 播放器抽象层 (PlayerEngine + Exo + Ijk + Native)
+│       │   ├── player/           # 播放器抽象层 (PlayerEngine + Exo + Ijk + Native)
 │       │   └── ...
-│       └── res/                # 中/英双语 strings.xml
-├── .github/workflows/build.yml # GitHub Actions CI
-├── build.gradle                # AGP 7.2.2 + maven 仓库
-└── gradle/wrapper/             # Gradle 7.5 (已 commit)
+│       └── res/                  # values/ + values-zh-rCN/ 中/英双语
+├── .github/workflows/build.yml   # GitHub Actions CI (matrix: full/arm32/arm64, 各产出 debug+release)
+├── .gitignore                    # 含 *.jks / *.keystore / *.p12 / **/signing-info.txt
+├── build.gradle                  # AGP 7.2.2 + maven 仓库 (google / mavenCentral / jitpack / Aliyun)
+├── README.md                     # 本文档
+└── gradle/wrapper/               # Gradle 7.5 (bootstrap jar 已 commit)
 ```
 
 ## 🎯 播放器引擎选择策略

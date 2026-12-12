@@ -20,7 +20,7 @@ android {
                 def raw = System.getenv("KEYSTORE_BASE64").trim()
                 // 去掉换行、空格、% 等杂质
                 def clean = raw.replaceAll("[^A-Za-z0-9+/=]", "")
-                def ksFile = new File(rootProject.projectDir, "nuomicast-release.jks")
+                def ksFile = new File(project.projectDir, "nuomicast-release.jks")
                 ksFile.bytes = Base64.getMimeDecoder().decode(clean)
                 storeFile ksFile
                 storePassword System.getenv("KEYSTORE_PASSWORD")

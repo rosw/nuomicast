@@ -14,7 +14,9 @@
 # 签名
 *.keystore
 *.jks
+*.p12
 debug.keystore
+**/signing-info.txt
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties
 gradle/wrapper/gradle-wrapper.jar.sha256
