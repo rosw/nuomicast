@@ -66,6 +66,25 @@ jobs:
           cat local.properties
           test -d "$SDK_DIR" || { echo "::error::Android SDK not found: $SDK_DIR"; exit 1; }
 
+      # 关键步骤：确保 debug.keystore 存在
+      - name: Ensure debug.keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            echo "Generating debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug, O=Android, C=US"
+          else
+            echo "debug.keystore already exists."
+          fi
+
       # ============================================
       # 编译 debug + release
       # release 是否签名由上面 env 的 secrets 决定
@@ -83,13 +102,18 @@ jobs:
         run: |
           OUT="app/build/outputs/apk/${{ matrix.flavor }}"
           mkdir -p ./dist
-          find "$OUT" -name "*.apk" -not -name "*unsigned*" | while read apk; do
-            echo "  → $apk"
-            cp "$apk" "./dist/"
-          done
+          echo "=== 查找目录: $OUT ==="
+          ls -la "$OUT/" || { echo "::error::目录不存在: $OUT"; exit 1; }
           echo ""
-          echo "=== APK 清单 ==="
+          echo "=== 所有 APK 文件 ==="
+          find "$OUT" -name "*.apk" -print
+          echo ""
+          echo "=== 复制到 dist ==="
+          find "$OUT" -type f -name "*.apk" ! -name "*unsigned*" -exec cp -v {} ./dist/ \;
+          echo ""
+          echo "=== dist 内容 ==="
           ls -lh ./dist/
+          test -n "$(ls -A ./dist/)" || { echo "::error::dist 目录为空，Build 步骤可能失败了"; exit 1; }
 
       # ============================================
       # 验证 release 已签名（如果有 secrets 注入）
