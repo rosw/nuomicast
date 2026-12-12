@@ -10,10 +10,12 @@
 **/bin/
 **/gen/
 **/out/
-gradle/
+# 提交 gradle wrapper，但忽略缓存
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+gradle/wrapper/gradle-wrapper.jar.sha256
 **/*.iml
 .idea/
 .DS_Store
 bin/
 **/build/
-

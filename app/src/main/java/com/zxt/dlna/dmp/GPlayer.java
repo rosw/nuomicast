@@ -1,4 +1,3 @@
-
 package com.zxt.dlna.dmp;
 
 import android.app.Activity;
@@ -8,13 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
-import android.media.MediaPlayer;
-import android.media.MediaPlayer.OnCompletionListener;
-import android.media.MediaPlayer.OnErrorListener;
-import android.media.MediaPlayer.OnInfoListener;
-import android.media.MediaPlayer.OnPreparedListener;
-import android.media.MediaPlayer.OnSeekCompleteListener;
-import android.media.MediaPlayer.OnVideoSizeChangedListener;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
@@ -32,7 +24,6 @@ import android.widget.Button;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.MediaController;
 import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.SeekBar;
@@ -41,100 +32,85 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.zxt.dlna.R;
+import com.zxt.dlna.player.PlayerEngine;
+import com.zxt.dlna.player.PlayerEngineFactory;
 import com.zxt.dlna.util.Action;
 import com.zxt.dlna.util.Utils;
 
-import java.io.IOException;
+/**
+ * GPlayer - DLNA 投屏播放器 Activity
+ *
+ * 通过 PlayerEngineFactory 选择引擎（ExoPlayer / IjkPlayer / Native MediaPlayer），
+ * 统一处理播放控制、UI 刷新、DLNA 广播命令等。
+ *
+ * 引擎选择策略：
+ *   - HLS (.m3u8) / DASH (.mpd) -> ExoPlayer
+ *   - RTMP / RTSP              -> IjkPlayer
+ *   - 其他 HTTP/FILE            -> ExoPlayer (默认)
+ */
+public class GPlayer extends Activity implements
+        SurfaceHolder.Callback,
+        OnClickListener {
 
-public class GPlayer extends Activity implements OnCompletionListener, OnErrorListener,
-        OnInfoListener, OnPreparedListener, OnSeekCompleteListener, OnVideoSizeChangedListener,
-        SurfaceHolder.Callback, MediaController.MediaPlayerControl, OnClickListener {
-    private static final int MEDIA_PLAYER_BUFFERING_UPDATE = 4001;
+    private static final String LOGTAG = "GPlayer";
 
-    private static final int MEDIA_PLAYER_COMPLETION = 4002;
-
-    private static final int MEDIA_PLAYER_ERROR = 4003;
-
-    private static final int MEDIA_PLAYER_INFO = 4004;
-
-    private static final int MEDIA_PLAYER_PREPARED = 4005;
-
-    private static final int MEDIA_PLAYER_PROGRESS_UPDATE = 4006;
-
-    private static final int MEDIA_PLAYER_VIDEO_SIZE_CHANGED = 4007;
-
-    private static final int MEDIA_PLAYER_VOLUME_CHANGED = 4008;
-
-    private static final int MEDIA_PLAYER_HIDDEN_CONTROL = 4009;
+    // Handler 消息 ID
+    private static final int MSG_PROGRESS_UPDATE   = 4001;
+    private static final int MSG_BUFFERING          = 4002;
+    private static final int MSG_PREPARED           = 4003;
+    private static final int MSG_COMPLETION         = 4004;
+    private static final int MSG_ERROR              = 4005;
+    private static final int MSG_VOLUME_CHANGED     = 4006;
+    private static final int MSG_HIDDEN_CONTROL     = 4007;
 
     Display currentDisplay;
-
     SurfaceView surfaceView;
-
     SurfaceHolder surfaceHolder;
 
-    MediaPlayer mMediaPlayer;
+    // ========== 引擎层（替换原 MediaPlayer） ==========
+    PlayerEngine mPlayerEngine;
 
     MediaController mediaController;
-
     public static MediaListener mMediaListener;
 
     int videoWidth = 0;
-
     int videoHeight = 0;
-
     boolean readyToPlay = false;
-
+    boolean mSurfaceReady = false;
     String playURI;
+    private String mPrefEngine;   // 可选：用户指定引擎
 
     private AudioManager mAudioManager;
-
-    public final static String LOGTAG = "GPlayer";
-
     private TextView mTextViewTime;
-
     private SeekBar mSeekBarProgress;
-
     private TextView mTextViewLength;
-
     private ImageButton mPauseButton;
-
     private ProgressBar mProgressBarPreparing;
-
     private TextView mTextProgress;
-
     private TextView mTextInfo;
-
     private RelativeLayout mBufferLayout;
-
     private LinearLayout mLayoutBottom;
-
     private RelativeLayout mLayoutTop;
-
     private TextView mVideoTitle;
-
     private Button mLeftButton;
-
     private Button mRightButton;
-
     private ImageView mSound;
-
     private SeekBar mSeekBarSound;
-
     private volatile boolean mCanSeek = true;
-
     private boolean isMute;
-
     private int mBackCount;
 
     public static void setMediaListener(MediaListener mediaListener) {
         mMediaListener = mediaListener;
     }
 
+    // ============ Activity 生命周期 ============
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.gplayer);
+
         mAudioManager = (AudioManager) getSystemService(Service.AUDIO_SERVICE);
 
         surfaceView = (SurfaceView) findViewById(R.id.gplayer_surfaceview);
@@ -142,28 +118,64 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
         surfaceHolder.addCallback(this);
         surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
 
-        mMediaPlayer = new MediaPlayer();
-
-        mMediaPlayer.setOnCompletionListener(this);
-        mMediaPlayer.setOnErrorListener(this);
-        mMediaPlayer.setOnInfoListener(this);
-        mMediaPlayer.setOnPreparedListener(this);
-        mMediaPlayer.setOnSeekCompleteListener(this);
-        mMediaPlayer.setOnVideoSizeChangedListener(this);
-
         initControl();
 
         Intent intent = getIntent();
         playURI = intent.getStringExtra("playURI");
-        if (!TextUtils.isEmpty(playURI)) {
-            setUri(playURI);
-        }
+        mPrefEngine = intent.getStringExtra("engine");
 
         setTitle(intent);
         currentDisplay = getWindowManager().getDefaultDisplay();
 
-        registerBrocast();
+        registerBroadcast();
     }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        playURI = intent.getStringExtra("playURI");
+        mPrefEngine = intent.getStringExtra("engine");
+        if (!TextUtils.isEmpty(playURI)) {
+            releaseEngine();
+            startPlayback(playURI);
+        }
+        setTitle(intent);
+        super.onNewIntent(intent);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (mPlayerEngine != null && mPlayerEngine.isPlaying()) {
+            mPlayerEngine.pause();
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        releaseEngine();
+        mMediaListener = null;
+        unregisterBroadcast();
+        super.onDestroy();
+    }
+
+    private void releaseEngine() {
+        if (mPlayerEngine != null) {
+            try {
+                mPlayerEngine.stop();
+                mPlayerEngine.release();
+            } catch (Throwable t) {
+                Log.w(LOGTAG, "releaseEngine error", t);
+            }
+            mPlayerEngine = null;
+        }
+    }
+
+    // ============ 初始化 UI ============
 
     private void setTitle(Intent intent) {
         String name = intent.getStringExtra("name");
@@ -192,40 +204,32 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
         mPauseButton = (ImageButton) findViewById(R.id.play);
         mPauseButton.setOnClickListener(this);
         mLayoutBottom = (LinearLayout) findViewById(R.id.layout_control);
-        mTextProgress = (TextView) findViewById(R.id.prepare_progress);
-        mTextInfo = (TextView) findViewById(R.id.info);
 
         mSeekBarProgress = (SeekBar) findViewById(R.id.seekBar_progress);
         mSeekBarProgress.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {}
 
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-
-            }
+            public void onStartTrackingTouch(SeekBar seekBar) {}
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
                 int id = seekBar.getId();
                 switch (id) {
                     case R.id.seekBar_progress:
-                        if (mCanSeek) {
+                        if (mCanSeek && mPlayerEngine != null) {
                             int position = seekBar.getProgress();
-                            if (mMediaPlayer != null) {
-                                mMediaPlayer.seekTo(position);
+                            mPlayerEngine.seekTo(position);
+                            if (mMediaListener != null) {
+                                mMediaListener.positionChanged(position);
                             }
                         }
                         break;
                     default:
                         break;
                 }
-
             }
-
         });
 
         mSound = (ImageView) findViewById(R.id.sound);
@@ -234,53 +238,25 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
         mSeekBarSound.setMax(mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
         mSeekBarSound.setProgress(mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
         mSeekBarSound.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
-
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0);
             }
-
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-
-            }
-
+            public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-
-            }
+            public void onStopTrackingTouch(SeekBar seekBar) {}
         });
     }
 
-    @Override
-    protected void onNewIntent(Intent intent) {
-        playURI = intent.getStringExtra("playURI");
-        if (!TextUtils.isEmpty(playURI)) {
-            setUri(playURI);
-        }
-        setTitle(intent);
-        super.onNewIntent(intent);
+    // ============ 退出 ============
+
+    private void exit() {
+        releaseEngine();
+        finish();
     }
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-    }
-
-    @Override
-    protected void onStop() {
-        if (mMediaPlayer != null) {
-            mMediaPlayer.pause();
-        }
-        super.onStop();
-    }
-
-    @Override
-    protected void onDestroy() {
-        exit();
-        unregisterBrocast();
-        super.onDestroy();
-    }
+    // ============ 按键 / 点击 ============
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
@@ -292,35 +268,26 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
                 Toast.makeText(this, R.string.player_exit, Toast.LENGTH_SHORT).show();
             }
             return true;
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_VOLUME_CHANGED, 100);
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_VOLUME_CHANGED, 100);
+        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            mHandler.sendEmptyMessageDelayed(MSG_VOLUME_CHANGED, 100);
         }
         return super.onKeyDown(keyCode, event);
     }
 
-    private void exit() {
-        if (mMediaPlayer != null) {
-            mMediaPlayer.release();
-            mMediaPlayer = null;
-        }
-        mMediaListener = null;
-        finish();
-    }
-
     @Override
     public void onClick(View v) {
-        // if (!mMediaPlayerLoaded)
-        // return;
         int id = v.getId();
         switch (id) {
             case R.id.topBar_back:
                 exit();
-
                 break;
             case R.id.sound:
                 isMute = !isMute;
+                if (mPlayerEngine != null) {
+                    mPlayerEngine.setMute(isMute);
+                } else {
+                    mAudioManager.setStreamMute(AudioManager.STREAM_MUSIC, isMute);
+                }
                 mAudioManager.setStreamMute(AudioManager.STREAM_MUSIC, isMute);
                 if (isMute) {
                     mSound.setImageResource(R.drawable.phone_480_sound_mute);
@@ -328,43 +295,12 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
                     mSound.setImageResource(R.drawable.phone_480_sound_on);
                 }
                 break;
-            case R.id.play: {
+            case R.id.play:
                 doPauseResume();
                 break;
-            }
             default:
                 break;
         }
-    }
-
-    private void updatePausePlay() {
-        if (mMediaPlayer == null || mPauseButton == null) {
-            return;
-        }
-
-        int resource = mMediaPlayer.isPlaying() ? R.drawable.button_pause
-                : R.drawable.button_play;
-        mPauseButton.setBackgroundResource(resource);
-    }
-
-    private void doPauseResume() {
-        if (mMediaPlayer == null) {
-            return;
-        }
-        if (mMediaPlayer.isPlaying()) {
-            mMediaPlayer.pause();
-            if (null != mMediaListener) {
-                mMediaListener.pause();
-            }
-        } else {
-            mMediaPlayer.start();
-            mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_PROGRESS_UPDATE, 200);
-
-            if (null != mMediaListener) {
-                mMediaListener.start();
-            }
-        }
-        updatePausePlay();
     }
 
     @Override
@@ -379,65 +315,138 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
                 mLayoutTop.setVisibility(View.GONE);
                 mLayoutBottom.setVisibility(View.GONE);
             }
-
         }
-
-        // if (mediaController.isShowing()) {
-        // mediaController.hide();
-        // } else {
-        // mediaController.show(10000);
-        // }
         return false;
     }
 
-    public  int getAudioSessionId() {
-        return 1;
+    private void updatePausePlay() {
+        if (mPlayerEngine == null || mPauseButton == null) return;
+        int resource = mPlayerEngine.isPlaying() ? R.drawable.button_pause : R.drawable.button_play;
+        mPauseButton.setBackgroundResource(resource);
+    }
+
+    private void doPauseResume() {
+        if (mPlayerEngine == null) return;
+        if (mPlayerEngine.isPlaying()) {
+            mPlayerEngine.pause();
+            if (mMediaListener != null) mMediaListener.pause();
+        } else {
+            mPlayerEngine.start();
+            mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 200);
+            if (mMediaListener != null) mMediaListener.start();
+        }
+        updatePausePlay();
+    }
+
+    // ============ Surface 生命周期 ============
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        Log.v(LOGTAG, "surfaceCreated");
+        mSurfaceReady = true;
+        surfaceHolder = holder;
+        // Surface 就绪后，如果已有 URI 还没开始播放，启动播放
+        if (!TextUtils.isEmpty(playURI) && mPlayerEngine == null) {
+            startPlayback(playURI);
+        } else if (mPlayerEngine != null) {
+            // 引擎已存在，重新绑定 Surface
+            mPlayerEngine.setDisplay(holder);
+        }
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        Log.v(LOGTAG, "surfaceChanged Called");
-    }
-
-    @Override
-    public void surfaceCreated(SurfaceHolder holder) {
-        Log.v(LOGTAG, "surfaceCreated Called");
-        mMediaPlayer.setDisplay(holder);
-        try {
-            mMediaPlayer.prepare();
-        } catch (IllegalStateException e) {
-            Log.v(LOGTAG, "IllegalStateException", e);
-        } catch (IOException e) {
-            Log.v(LOGTAG, "IOException", e);
-        }
+        Log.v(LOGTAG, "surfaceChanged " + width + "x" + height);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        Log.v(LOGTAG, "surfaceDestroyed Called");
+        Log.v(LOGTAG, "surfaceDestroyed");
+        mSurfaceReady = false;
     }
 
-    @Override
-    public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
-        Log.v(LOGTAG, "onVideoSizeChanged Called");
-    }
+    // ============ 启动播放（工厂模式核心） ============
 
-    @Override
-    public void onSeekComplete(MediaPlayer mp) {
-        Log.v(LOGTAG, "onSeekComplete Called");
-        if (null != mMediaListener) {
-            mMediaListener.endOfMedia();
+    /**
+     * 核心入口：通过 PlayerEngineFactory 自动选择引擎并启动播放。
+     * 必须在 surfaceCreated 后调用（也可以先调用，引擎会在 setDisplay 后生效）。
+     */
+    private void startPlayback(String uri) {
+        this.playURI = uri;
+        Log.i(LOGTAG, "startPlayback: " + uri);
+
+        // 1. 创建引擎（自动选择）
+        mPlayerEngine = PlayerEngineFactory.create(this, uri, mPrefEngine);
+
+        // 2. 绑定回调
+        mPlayerEngine.setPlayerCallback(new PlayerEngine.PlayerCallback() {
+            @Override
+            public void onPrepared() {
+                Log.d(LOGTAG, "engine onPrepared");
+                mHandler.sendEmptyMessage(MSG_PREPARED);
+                readyToPlay = true;
+                if (mMediaListener != null) mMediaListener.start();
+                // 视频尺寸可能此时已就绪
+                updateVideoSize();
+                mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 200);
+                mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
+            }
+
+            @Override
+            public void onCompletion() {
+                Log.d(LOGTAG, "engine onCompletion");
+                mHandler.sendEmptyMessage(MSG_COMPLETION);
+                if (mMediaListener != null) {
+                    mMediaListener.endOfMedia();
+                }
+                exit();
+            }
+
+            @Override
+            public void onError(String message) {
+                Log.e(LOGTAG, "engine onError: " + message);
+                Message msg = Message.obtain();
+                msg.what = MSG_ERROR;
+                msg.obj = message;
+                mHandler.sendMessage(msg);
+            }
+
+            @Override
+            public void onInfo(int what, int extra) {
+                Log.d(LOGTAG, "engine onInfo what=" + what + " extra=" + extra);
+            }
+
+            @Override
+            public void onVideoSizeChanged(int width, int height) {
+                Log.d(LOGTAG, "engine onVideoSizeChanged " + width + "x" + height);
+                videoWidth = width;
+                videoHeight = height;
+            }
+        });
+
+        // 3. 绑定 Surface
+        if (mSurfaceReady && surfaceHolder != null) {
+            mPlayerEngine.setDisplay(surfaceHolder);
         }
+
+        // 4. 设置数据源 + 异步准备
+        mPlayerEngine.setDataSource(uri);
+        mPlayerEngine.prepareAsync();
     }
 
-    @Override
-    public void onPrepared(MediaPlayer mp) {
-        Log.v(LOGTAG, "onPrepared Called");
-        videoWidth = mp.getVideoWidth();
-        videoHeight = mp.getVideoHeight();
-        if (videoWidth > currentDisplay.getWidth() || videoHeight > currentDisplay.getHeight()) {
-            float heightRatio = (float) videoHeight / (float) currentDisplay.getHeight();
-            float widthRatio = (float) videoWidth / (float) currentDisplay.getWidth();
+    /** 视频尺寸适配（来自原代码） */
+    private void updateVideoSize() {
+        if (mPlayerEngine == null) return;
+        videoWidth = mPlayerEngine.getVideoWidth();
+        videoHeight = mPlayerEngine.getVideoHeight();
+        if (videoWidth <= 0 || videoHeight <= 0) return;
+
+        int dispW = currentDisplay.getWidth();
+        int dispH = currentDisplay.getHeight();
+
+        if (videoWidth > dispW || videoHeight > dispH) {
+            float heightRatio = (float) videoHeight / (float) dispH;
+            float widthRatio = (float) videoWidth / (float) dispW;
             if (heightRatio > 1 || widthRatio > 1) {
                 if (heightRatio > widthRatio) {
                     videoHeight = (int) FloatMath.ceil((float) videoHeight / (float) heightRatio);
@@ -448,188 +457,68 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
                 }
             }
         }
-        // surfaceView.setLayoutParams(new FrameLayout.LayoutParams(videoWidth,
-        // videoHeight));
-        mp.start();
-        if (null != mMediaListener) {
-            mMediaListener.start();
-        }
-
-        // mediaController.setMediaPlayer(this);
-        // mediaController.setAnchorView(this.findViewById(R.id.gplayer_surfaceview));
-        // mediaController.setEnabled(true);
-        // mediaController.show(5000);
-        mHandler.sendEmptyMessage(MEDIA_PLAYER_PREPARED);
-
-        mHandler.sendEmptyMessage(MEDIA_PLAYER_PROGRESS_UPDATE);
-        mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_HIDDEN_CONTROL, 10000);
     }
 
-    @Override
-    public boolean onInfo(MediaPlayer mp, int whatInfo, int extra) {
-        if (whatInfo == MediaPlayer.MEDIA_INFO_BAD_INTERLEAVING) {
-            Log.v(LOGTAG, "Media Info, Media Info Bad Interleaving " + extra);
-        } else if (whatInfo == MediaPlayer.MEDIA_INFO_NOT_SEEKABLE) {
-            Log.v(LOGTAG, "Media Info, Media Info Not Seekable " + extra);
-        } else if (whatInfo == MediaPlayer.MEDIA_INFO_UNKNOWN) {
-            Log.v(LOGTAG, "Media Info, Media Info Unknown " + extra);
-        } else if (whatInfo == MediaPlayer.MEDIA_INFO_VIDEO_TRACK_LAGGING) {
-            Log.v(LOGTAG, "MediaInfo, Media Info Video Track Lagging " + extra);
-        } else if (whatInfo == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) {
-            Log.v(LOGTAG, "MediaInfo, Media Info Metadata Update " + extra);
-        }
-        return false;
-    }
+    // ============ 播放控制 (DLNA BroadcastReceiver 调用) ============
 
-    @Override
-    public void onCompletion(MediaPlayer mp) {
-        Log.v(LOGTAG, "onCompletion Called");
-        if (null != mMediaListener) {
-            mMediaListener.endOfMedia();
-        }
-
-        exit();
-    }
-
-    @Override
-    public boolean onError(MediaPlayer mp, int whatError, int extra) {
-        Log.d(LOGTAG, "onError Called" + whatError + "  " + extra);
-        if (whatError == MediaPlayer.MEDIA_ERROR_SERVER_DIED) {
-            Log.v(LOGTAG, "Media Error, Server Died " + extra);
-        } else if (whatError == MediaPlayer.MEDIA_ERROR_UNKNOWN) {
-            Log.v(LOGTAG, "Media Error, Error Unknown " + extra);
-        }
-
-        return false;
-    }
-
-    @Override
-    public boolean canPause() {
-        return true;
-    }
-
-    @Override
-    public boolean canSeekBackward() {
-        return true;
-    }
-
-    @Override
-    public boolean canSeekForward() {
-        return true;
-    }
-
-    @Override
-    public int getBufferPercentage() {
-        return 0;
-    }
-
-    @Override
-    public int getCurrentPosition() {
-        return mMediaPlayer.getCurrentPosition();
-    }
-
-    @Override
-    public int getDuration() {
-        return mMediaPlayer.getDuration();
-    }
-
-    @Override
-    public boolean isPlaying() {
-        return mMediaPlayer.isPlaying();
-    }
-
-    public void setUri(String uri) {
-        try {
-            mMediaPlayer.reset();
-            playURI = uri;
-            mMediaPlayer.setDataSource(playURI);
-        } catch (IllegalArgumentException e) {
-            Log.v(LOGTAG, e.getMessage());
-        } catch (IllegalStateException e) {
-            Log.v(LOGTAG, e.getMessage());
-        } catch (IOException e) {
-            Log.v(LOGTAG, e.getMessage());
-        }
-    }
-
-    @Override
-    public void pause() {
-        if (mMediaPlayer.isPlaying()) {
-            mMediaPlayer.pause();
-            if (null != mMediaListener) {
-                mMediaListener.pause();
-            }
-        }
-    }
-
-    @Override
-    public void seekTo(int pos) {
-        mMediaPlayer.seekTo(pos);
-        if (null != mMediaListener) {
-            mMediaListener.positionChanged(pos);
-        }
-    }
-
-    @Override
     public void start() {
+        if (mPlayerEngine != null) {
+            mPlayerEngine.start();
+            if (mMediaListener != null) mMediaListener.start();
+        }
+    }
 
-        try {
-            mMediaPlayer.start();
-            mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_PROGRESS_UPDATE, 200);
-
-            if (null != mMediaListener) {
-                mMediaListener.start();
-            }
-        } catch (Exception e) {
-            Log.e(LOGTAG, "start()", e);
+    public void pause() {
+        if (mPlayerEngine != null && mPlayerEngine.isPlaying()) {
+            mPlayerEngine.pause();
+            if (mMediaListener != null) mMediaListener.pause();
         }
     }
 
     public void stop() {
-
-        try {
-            mMediaPlayer.stop();
-            if (null != mMediaListener) {
-                mMediaListener.stop();
-            }
-        } catch (Exception e) {
-            Log.e(LOGTAG, "stop()", e);
+        if (mPlayerEngine != null) {
+            mPlayerEngine.stop();
+            if (mMediaListener != null) mMediaListener.stop();
         }
-
     }
+
+    public void seekTo(int pos) {
+        if (mPlayerEngine != null) {
+            mPlayerEngine.seekTo(pos);
+            if (mMediaListener != null) mMediaListener.positionChanged(pos);
+        }
+    }
+
+    public int getCurrentPosition() {
+        return mPlayerEngine != null ? mPlayerEngine.getCurrentPosition() : 0;
+    }
+
+    public int getDuration() {
+        return mPlayerEngine != null ? mPlayerEngine.getDuration() : 0;
+    }
+
+    public boolean isPlaying() {
+        return mPlayerEngine != null && mPlayerEngine.isPlaying();
+    }
+
+    // ============ Handler ============
 
     private Handler mHandler = new Handler() {
         public void handleMessage(Message msg) {
-            Log.d(LOGTAG, "msg=" + msg.what);
             switch (msg.what) {
-                case MEDIA_PLAYER_BUFFERING_UPDATE: {
-
-                    break;
-                }
-                case MEDIA_PLAYER_COMPLETION: {
-
-                    break;
-                }
-                case MEDIA_PLAYER_ERROR: {
-
-                    break;
-                }
-                case MEDIA_PLAYER_INFO: {
-
-                    break;
-                }
-                case MEDIA_PLAYER_PREPARED: {
+                case MSG_PREPARED:
                     mBufferLayout.setVisibility(View.GONE);
+                    readyToPlay = true;
+                    updatePausePlay();
                     break;
-                }
-                case MEDIA_PLAYER_PROGRESS_UPDATE: {
-                    if (null == mMediaPlayer || !mMediaPlayer.isPlaying()) {
-                        break;
-                    }
 
-                    int position = mMediaPlayer.getCurrentPosition();
-                    int duration = mMediaPlayer.getDuration();
-                    if (null != mMediaListener) {
+                case MSG_PROGRESS_UPDATE:
+                    if (mPlayerEngine == null || !mPlayerEngine.isPlaying()) break;
+
+                    int position = mPlayerEngine.getCurrentPosition();
+                    int duration = mPlayerEngine.getDuration();
+
+                    if (mMediaListener != null) {
                         mMediaListener.positionChanged(position);
                         mMediaListener.durationChanged(duration);
                     }
@@ -638,90 +527,98 @@ public class GPlayer extends Activity implements OnCompletionListener, OnErrorLi
                     mSeekBarProgress.setMax(duration);
                     mTextViewTime.setText(Utils.secToTime(position / 1000));
                     mSeekBarProgress.setProgress(position);
-                    mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_PROGRESS_UPDATE, 500);
+                    mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 500);
+                    break;
 
+                case MSG_COMPLETION:
                     break;
-                }
-                case MEDIA_PLAYER_VIDEO_SIZE_CHANGED: {
 
+                case MSG_ERROR:
+                    Log.e(LOGTAG, "Player error: " + msg.obj);
                     break;
-                }
-                case MEDIA_PLAYER_VOLUME_CHANGED: {
-                    mSeekBarSound.setProgress(mAudioManager
-                            .getStreamVolume(AudioManager.STREAM_MUSIC));
+
+                case MSG_VOLUME_CHANGED:
+                    mSeekBarSound.setProgress(mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
                     break;
-                }
-                case MEDIA_PLAYER_HIDDEN_CONTROL: {
+
+                case MSG_HIDDEN_CONTROL:
                     mLayoutTop.setVisibility(View.GONE);
                     mLayoutBottom.setVisibility(View.GONE);
                     break;
-                }
+
                 default:
                     break;
             }
         }
     };
 
-    private PlayBrocastReceiver playRecevieBrocast = new PlayBrocastReceiver();
+    // ============ BroadcastReceiver (DLNA 控制) ============
 
-    public void registerBrocast() {
+    private PlayBroadcastReceiver playRecevieBrocast = new PlayBroadcastReceiver();
+
+    public void registerBroadcast() {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(Action.DMR);
         intentFilter.addAction(Action.VIDEO_PLAY);
         registerReceiver(this.playRecevieBrocast, intentFilter);
     }
 
-    public void unregisterBrocast() {
-        unregisterReceiver(this.playRecevieBrocast);
-    }
-
-    class PlayBrocastReceiver extends BroadcastReceiver {
-        public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            String str1 = intent.getStringExtra("helpAction");
-
-            if (str1.equals(Action.PLAY)) {
-                start();
-                updatePausePlay();
-            } else if (str1.equals(Action.PAUSE)) {
-                pause();
-                updatePausePlay();
-            } else if (str1.equals(Action.SEEK)) {
-                boolean isPaused = false;
-                if (!mMediaPlayer.isPlaying()) {
-                    isPaused = true;
-                }
-                int position = intent.getIntExtra("position", 0);
-                mMediaPlayer.seekTo(position);
-                if (isPaused) {
-                    pause();
-                } else {
-                    start();
-                }
-
-            } else if (str1.equals(Action.SET_VOLUME)) {
-                int volume = (int) (intent.getDoubleExtra("volume", 0) * mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) ;
-                mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0);
-                mHandler.sendEmptyMessageDelayed(MEDIA_PLAYER_VOLUME_CHANGED, 100);
-            } else if (str1.equals(Action.STOP)) {
-                stop();
-            }
-
+    public void unregisterBroadcast() {
+        try {
+            unregisterReceiver(this.playRecevieBrocast);
+        } catch (IllegalArgumentException t) {
+            Log.w(LOGTAG, "unregisterBroadcast failed", t);
         }
     }
 
-    public interface MediaListener {
-        void pause();
+    class PlayBroadcastReceiver extends BroadcastReceiver {
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            String helpAction = intent.getStringExtra("helpAction");
 
-        void start();
+            if (TextUtils.isEmpty(helpAction)) return;
 
-        void stop();
-
-        void endOfMedia();
-
-        void positionChanged(int position);
-
-        void durationChanged(int duration);
+            switch (helpAction) {
+                case Action.PLAY:
+                    start();
+                    updatePausePlay();
+                    break;
+                case Action.PAUSE:
+                    pause();
+                    updatePausePlay();
+                    break;
+                case Action.STOP:
+                    stop();
+                    break;
+                case Action.SEEK: {
+                    int position = intent.getIntExtra("position", 0);
+                    boolean wasPlaying = mPlayerEngine != null && mPlayerEngine.isPlaying();
+                    seekTo(position);
+                    if (wasPlaying) {
+                        start();
+                    }
+                    break;
+                }
+                case Action.SET_VOLUME:
+                    int volume = (int) (intent.getDoubleExtra("volume", 0)
+                            * mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                    mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0);
+                    mHandler.sendEmptyMessageDelayed(MSG_VOLUME_CHANGED, 100);
+                    break;
+                default:
+                    break;
+            }
+        }
     }
 
+    // ============ MediaListener (保留给 ZxtMediaPlayer 回调) ============
+
+    public interface MediaListener {
+        void pause();
+        void start();
+        void stop();
+        void endOfMedia();
+        void positionChanged(int position);
+        void durationChanged(int duration);
+    }
 }

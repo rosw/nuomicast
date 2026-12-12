@@ -1,13 +1,27 @@
 apply plugin: 'com.android.application'
 
 android {
-    compileSdkVersion 22
-    buildToolsVersion "22.0.1"
+    compileSdkVersion 33
+    buildToolsVersion "33.0.2"
 
     defaultConfig {
         applicationId "com.zxt.dlna"
         minSdkVersion 15
-        targetSdkVersion 21
+        targetSdkVersion 28
+        ndk {
+            abiFilters "armeabi-v7a"
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs += ['src/main/jniLibs']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
     }
 
     buildTypes {
@@ -16,32 +30,54 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
         }
     }
+
+    packagingOptions {
+        exclude 'META-INF/LICENSE'
+        exclude 'META-INF/NOTICE'
+    }
+
+    lintOptions {
+        checkReleaseBuilds false
+        abortOnError false
+    }
 }
 
 dependencies {
-    compile 'com.android.support:appcompat-v7:22.2.0'
-    compile 'com.android.support:design:22.2.0'
-    compile 'com.android.support:cardview-v7:22.2.0'
-    compile 'com.android.support:recyclerview-v7:22.2.0'
-    compile files('libs/cdi-api.jar')
-    compile files('libs/http-2.2.1.jar')
-    compile files('libs/httpclient-4.2.2.jar')
-    compile files('libs/httpcore-4.2.3.jar')
-    compile files('libs/javax.annotation_1.0.jar')
-    compile files('libs/javax.inject.jar')
-    compile files('libs/javax.servlet-3.0.0.v201103241009.jar')
-    compile files('libs/jetty-client-8.1.9.v20130131.jar')
-    compile files('libs/jetty-continuation-8.1.9.v20130131.jar')
-    compile files('libs/jetty-http-8.1.9.v20130131.jar')
-    compile files('libs/jetty-io-8.1.9.v20130131.jar')
-    compile files('libs/jetty-security-8.1.9.v20130131.jar')
-    compile files('libs/jetty-server-8.1.9.v20130131.jar')
-    compile files('libs/jetty-servlet-8.1.9.v20130131.jar')
-    compile files('libs/jetty-util-8.1.9.v20130131.jar')
-    compile files('libs/seamless-http-1.0-alpha2.jar')
-    compile files('libs/seamless-util-1.0-alpha2.jar')
-    compile files('libs/seamless-xml-1.0-alpha2.jar')
-    compile files('libs/slf4j-api-1.6.1.jar')
-    compile files('libs/slf4j-jdk14-1.6.1.jar')
-    compile files('libs/universal-image-loader-1.8.4-with-sources.jar')
+    // AndroidX / AppCompat (保留 support-v7:22.2.0 以兼容原代码)
+    implementation 'com.android.support:appcompat-v7:22.2.0'
+    implementation 'com.android.support:design:22.2.0'
+    implementation 'com.android.support:cardview-v7:22.2.0'
+    implementation 'com.android.support:recyclerview-v7:22.2.0'
+
+    // 项目本地 jar (DLNA Cling + Jetty 等)
+    implementation files('libs/cdi-api.jar')
+    implementation files('libs/http-2.2.1.jar')
+    implementation files('libs/httpclient-4.2.2.jar')
+    implementation files('libs/httpcore-4.2.3.jar')
+    implementation files('libs/javax.annotation_1.0.jar')
+    implementation files('libs/javax.inject.jar')
+    implementation files('libs/javax.servlet-3.0.0.v201103241009.jar')
+    implementation files('libs/jetty-client-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-continuation-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-http-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-io-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-security-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-server-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-servlet-8.1.9.v20130131.jar')
+    implementation files('libs/jetty-util-8.1.9.v20130131.jar')
+    implementation files('libs/seamless-http-1.0-alpha2.jar')
+    implementation files('libs/seamless-util-1.0-alpha2.jar')
+    implementation files('libs/seamless-xml-1.0-alpha2.jar')
+    implementation files('libs/slf4j-api-1.6.1.jar')
+    implementation files('libs/slf4j-jdk14-1.6.1.jar')
+    implementation files('libs/universal-image-loader-1.8.4-with-sources.jar')
+
+    // ============= 播放器引擎 =============
+    // IjkPlayer 0.8.8 (RTMP/RTSP/HLS)
+    implementation files('libs/ijkplayer-java-0.8.8.jar')
+
+    // ExoPlayer 2.9.6 (HLS/DASH/SmoothStreaming - 默认首选)
+    implementation files('libs/exoplayer-core-2.9.6.jar')
+    implementation files('libs/exoplayer-hls-2.9.6.jar')
+    implementation files('libs/exoplayer-ui-2.9.6.jar')
 }
