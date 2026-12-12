@@ -91,29 +91,27 @@ jobs:
       # ============================================
       - name: Build ${{ matrix.flavor }} (${{ matrix.desc }})
         run: |
+          set -o pipefail
           chmod +x gradlew
           ./gradlew assemble${{ matrix.task }}Debug assemble${{ matrix.task }}Release \
             --no-daemon --stacktrace 2>&1 | tee build-${{ matrix.flavor }}.log
+          echo "Build exit code: ${PIPESTATUS[0]}"
 
       # ============================================
       # 收集 APK
       # ============================================
       - name: Collect APKs
         run: |
-          OUT="app/build/outputs/apk/${{ matrix.flavor }}"
           mkdir -p ./dist
-          echo "=== 查找目录: $OUT ==="
-          ls -la "$OUT/" || { echo "::error::目录不存在: $OUT"; exit 1; }
-          echo ""
-          echo "=== 所有 APK 文件 ==="
-          find "$OUT" -name "*.apk" -print
+          echo "=== 查找所有 APK ==="
+          find app/build/outputs/apk -type f -name "*.apk" -print
           echo ""
           echo "=== 复制到 dist ==="
-          find "$OUT" -type f -name "*.apk" ! -name "*unsigned*" -exec cp -v {} ./dist/ \;
+          find app/build/outputs/apk -type f -name "*.apk" ! -name "*unsigned*" -exec cp -v {} ./dist/ \;
           echo ""
           echo "=== dist 内容 ==="
           ls -lh ./dist/
-          test -n "$(ls -A ./dist/)" || { echo "::error::dist 目录为空，Build 步骤可能失败了"; exit 1; }
+          test -n "$(ls -A ./dist/)" || { echo "::error::dist 目录为空，Build 步骤可能未成功"; exit 1; }
 
       # ============================================
       # 验证 release 已签名（如果有 secrets 注入）
