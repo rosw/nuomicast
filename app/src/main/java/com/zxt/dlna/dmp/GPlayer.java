@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.text.TextUtils;
-import android.util.FloatMath;
 import android.util.Log;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -70,7 +69,6 @@ public class GPlayer extends Activity implements
     // ========== 引擎层（替换原 MediaPlayer） ==========
     PlayerEngine mPlayerEngine;
 
-    MediaController mediaController;
     public static MediaListener mMediaListener;
 
     int videoWidth = 0;
@@ -185,8 +183,6 @@ public class GPlayer extends Activity implements
     }
 
     private void initControl() {
-        mediaController = new MediaController(this);
-
         mBufferLayout = (RelativeLayout) findViewById(R.id.buffer_info);
         mProgressBarPreparing = (ProgressBar) findViewById(R.id.player_prepairing);
         mTextProgress = (TextView) findViewById(R.id.prepare_progress);
@@ -449,11 +445,11 @@ public class GPlayer extends Activity implements
             float widthRatio = (float) videoWidth / (float) dispW;
             if (heightRatio > 1 || widthRatio > 1) {
                 if (heightRatio > widthRatio) {
-                    videoHeight = (int) FloatMath.ceil((float) videoHeight / (float) heightRatio);
-                    videoWidth = (int) FloatMath.ceil((float) videoWidth / (float) heightRatio);
+                    videoHeight = (int) Math.ceil((double) videoHeight / (float) heightRatio);
+                    videoWidth = (int) Math.ceil((double) videoWidth / (float) heightRatio);
                 } else {
-                    videoHeight = (int) FloatMath.ceil((float) videoHeight / (float) widthRatio);
-                    videoWidth = (int) FloatMath.ceil((float) videoWidth / (float) widthRatio);
+                    videoHeight = (int) Math.ceil((double) videoHeight / (float) widthRatio);
+                    videoWidth = (int) Math.ceil((double) videoWidth / (float) widthRatio);
                 }
             }
         }

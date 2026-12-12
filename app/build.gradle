@@ -2,13 +2,56 @@ apply plugin: 'com.android.application'
 
 android {
     compileSdkVersion 33
+    buildToolsVersion "33.0.3"
+
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
 
     defaultConfig {
         applicationId "com.zxt.dlna"
         minSdkVersion 15
         targetSdkVersion 28
-        ndk {
-            abiFilters "armeabi-v7a"
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    // ========== 三方案 productFlavors ==========
+    flavorDimensions "abi"
+    productFlavors {
+        // 全架构胖 APK（同时含 armeabi-v7a + arm64-v8a）
+        full {
+            dimension "abi"
+            ndk { abiFilters "armeabi-v7a", "arm64-v8a" }
+        }
+        // 纯 32 位（老电视 Android 4.4 走这个）
+        arm32 {
+            dimension "abi"
+            ndk { abiFilters "armeabi-v7a" }
+        }
+        // 纯 64 位（新盒子）
+        arm64 {
+            dimension "abi"
+            minSdkVersion 21
+            ndk { abiFilters "arm64-v8a" }
+        }
+    }
+
+    // 禁用 ABI 分割（用 productFlavors 控制）
+    splits {
+        abi { enable false }
+    }
+
+    // 自定义 APK 文件名: NuomiCast-<buildType>-<flavor>-v<version>.apk
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach { output ->
+            def flavorName = variant.productFlavors.collect { it.name }.join('-')
+            outputFileName = "NuomiCast-${variant.buildType.name}-${flavorName}-v${variant.versionName}.apk"
         }
     }
 
@@ -24,6 +67,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            minifyEnabled false
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'

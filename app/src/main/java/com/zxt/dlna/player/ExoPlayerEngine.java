@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.view.SurfaceHolder;
 import android.util.Log;
 
+import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.ExoPlaybackException;
@@ -80,6 +81,7 @@ public class ExoPlayerEngine implements PlayerEngine {
         try {
             // 1. 创建 SimpleExoPlayer 实例
             mPlayer = ExoPlayerFactory.newSimpleInstance(
+                    mContext,
                     new DefaultRenderersFactory(mContext),
                     new DefaultTrackSelector(),
                     new DefaultLoadControl()
@@ -256,7 +258,7 @@ public class ExoPlayerEngine implements PlayerEngine {
     public int getDuration() {
         if (mPlayer == null) return 0;
         long d = mPlayer.getDuration();
-        return d == ExoPlayer.UNKNOWN_TIME ? 0 : (int) d;
+        return d == C.TIME_UNSET ? 0 : (int) d;
     }
 
     @Override
