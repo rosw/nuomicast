@@ -1,5 +1,8 @@
 apply plugin: 'com.android.application'
 
+// CI 签名：仅当环境变量 KEYSTORE_BASE64 存在时启用；本地无变量自动跳过
+import java.util.Base64
+
 android {
     compileSdkVersion 33
     buildToolsVersion "33.0.3"
@@ -10,6 +13,20 @@ android {
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+        }
+        release {
+            // GitHub Actions 上注入 Base64 keystore；本地环境变量存在时也可触发
+            if (System.getenv("KEYSTORE_BASE64")) {
+                def raw = System.getenv("KEYSTORE_BASE64").trim()
+                // 去掉换行、空格、% 等杂质
+                def clean = raw.replaceAll("[^A-Za-z0-9+/=]", "")
+                def ksFile = new File(rootProject.projectDir, "nuomicast-release.jks")
+                ksFile.bytes = Base64.getMimeDecoder().decode(clean)
+                storeFile ksFile
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
@@ -73,6 +90,10 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
+            // 仅当 KEYSTORE_BASE64 环境变量存在时启用 release 签名（GitHub Actions 上生效，本地 debug 编译不受影响）
+            if (System.getenv("KEYSTORE_BASE64")) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

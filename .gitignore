@@ -13,6 +13,7 @@
 # 提交 gradle wrapper，但忽略缓存
 # 签名
 *.keystore
+*.jks
 debug.keystore
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties

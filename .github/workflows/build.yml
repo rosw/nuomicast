@@ -23,8 +23,21 @@ jobs:
             artifact: nuomicast-arm64
             desc: 纯 64 位 (新盒子)
 
+    # ============================================
+    # 注入签名 secrets → 对应 app/build.gradle 的 release signingConfig
+    # 没配 secrets 也不崩，只是 release 输出未签名
+    # 如需签名，在 GitHub Settings → Secrets and variables → Actions 添加：
+    #   KEYSTORE_BASE64    (Base64 的 .jks 文件内容)
+    #   KEYSTORE_PASSWORD  (keystore 密码)
+    #   KEY_ALIAS          (key alias)
+    #   KEY_PASSWORD       (key 密码)
+    # ============================================
     env:
       SKIP_JDK_VERSION_CHECK: '1'
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -51,7 +64,8 @@ jobs:
           test -d "$SDK_DIR" || { echo "::error::Android SDK not found: $SDK_DIR"; exit 1; }
 
       # ============================================
-      # 编译当前 flavor 的 debug + release
+      # 编译 debug + release
+      # release 是否签名由上面 env 的 secrets 决定
       # ============================================
       - name: Build ${{ matrix.flavor }} (${{ matrix.desc }})
         run: |
@@ -70,7 +84,29 @@ jobs:
             echo "  → $apk"
             cp "$apk" "./dist/"
           done
+          echo ""
+          echo "=== APK 清单 ==="
           ls -lh ./dist/
+
+      # ============================================
+      # 验证 release 已签名（如果有 secrets 注入）
+      # ============================================
+      - name: Verify release signature
+        run: |
+          APK=$(find ./dist -name "*-release-*.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "::warning::No release APK found to verify"
+            exit 0
+          fi
+          echo "验证签名: $(basename $APK)"
+          if unzip -l "$APK" | grep -q "META-INF/CERT.RSA"; then
+            echo "✅ Release APK 已签名"
+          elif [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Secrets 已配置但 release APK 未签名"
+            exit 1
+          else
+            echo "::warning::未配置 KEYSTORE_BASE64，release APK 未签名（本地调试行为）"
+          fi
 
       - name: Upload ${{ matrix.flavor }} APKs
         uses: actions/upload-artifact@v4
