@@ -89,7 +89,8 @@ android {
         }
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
+            // 要开启代码混淆时：创建 proguard-android.txt / proguard-rules.txt，然后取消注释
+            // proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
             // 仅当 KEYSTORE_BASE64 环境变量存在时启用 release 签名（GitHub Actions 上生效，本地 debug 编译不受影响）
             if (System.getenv("KEYSTORE_BASE64")) {
                 signingConfig signingConfigs.release
