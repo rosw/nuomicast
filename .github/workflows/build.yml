@@ -14,12 +14,15 @@ jobs:
       matrix:
         include:
           - flavor: full
+            task: Full
             artifact: nuomicast-full
             desc: 全架构 (armeabi-v7a + arm64-v8a)
           - flavor: arm32
+            task: Arm32
             artifact: nuomicast-arm32
             desc: 纯 32 位 (老电视 Android 4.4+)
           - flavor: arm64
+            task: Arm64
             artifact: nuomicast-arm64
             desc: 纯 64 位 (新盒子)
 
@@ -70,7 +73,7 @@ jobs:
       - name: Build ${{ matrix.flavor }} (${{ matrix.desc }})
         run: |
           chmod +x gradlew
-          ./gradlew assemble${{ matrix.flavor | capitalize }}Debug assemble${{ matrix.flavor | capitalize }}Release \
+          ./gradlew assemble${{ matrix.task }}Debug assemble${{ matrix.task }}Release \
             --no-daemon --stacktrace 2>&1 | tee build-${{ matrix.flavor }}.log
 
       # ============================================
