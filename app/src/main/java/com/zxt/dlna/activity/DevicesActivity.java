@@ -149,6 +149,7 @@ public class DevicesActivity extends Activity {
 				upnpService.getRegistry().addDevice(mediaRenderer.getDevice());
 				deviceListRegistryListener.dmrAdded(new DeviceItem(
 						mediaRenderer.getDevice()));
+				BaseApplication.mediaRenderer = mediaRenderer;
 				SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA",
 						"MediaRenderer 已注册，friendlyName=" + mediaRenderer.getDevice().getDetails().getFriendlyName());
 			}

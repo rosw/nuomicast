@@ -1,5 +1,6 @@
 package com.zxt.dlna.activity;
 
+import com.zxt.dlna.application.BaseApplication;
 import com.zxt.dlna.util.PreferenceHead;
 
 import android.content.Context;
@@ -16,11 +17,34 @@ import android.view.Window;
 import com.zxt.dlna.R;
 
 public class SettingActivity extends PreferenceActivity {
+
+	private SharedPreferences.OnSharedPreferenceChangeListener mPrefListener;
+
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 		addPreferencesFromResource(R.xml.preference);
 		addTitleBar();
+
+		// ★ 监听设置变化 —— player_name 改名 or dmr_status 开关 → 重启 MediaRenderer
+		mPrefListener = new SharedPreferences.OnSharedPreferenceChangeListener() {
+			@Override
+			public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
+				if ("player_name".equals(key) || "dmr_status".equals(key)) {
+					android.util.Log.i("NuomiCast", "设置变更: " + key + " → 重启 MediaRenderer");
+					BaseApplication.restartMediaRenderer(SettingActivity.this);
+				}
+			}
+		};
+		PreferenceManager.getDefaultSharedPreferences(this).registerOnSharedPreferenceChangeListener(mPrefListener);
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+		if (mPrefListener != null) {
+			PreferenceManager.getDefaultSharedPreferences(this).unregisterOnSharedPreferenceChangeListener(mPrefListener);
+		}
 	}
 
 	@Override
