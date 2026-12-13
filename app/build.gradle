@@ -8,8 +8,14 @@ android {
     buildToolsVersion "33.0.3"
 
     signingConfigs {
-        // debug 签名交给 AGP 默认处理：自动用 ~/.android/debug.keystore
-        // 本地跑 Android Studio / CI 上都有，不硬编码路径
+        // 项目内 debug keystore —— 沙箱环境访问不了 ~/.android/debug.keystore.lock
+        debug {
+            storeFile file('../.android/debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        // CI 签名：仅当环境变量 KEYSTORE_BASE64 存在时启用；本地无变量自动跳过
         release {
             // GitHub Actions 上注入 Base64 keystore；本地环境变量存在时也可触发
             if (System.getenv("KEYSTORE_BASE64")) {
@@ -28,10 +34,11 @@ android {
 
     defaultConfig {
         applicationId "com.zxt.dlna"
-        minSdkVersion 15
-        targetSdkVersion 21  // 保持原始值，Android 4.4+ 不强制 MulticastLock
+        minSdkVersion 19   // 对齐 tvboxosc —— ExoPlayer 2.19.1 + ffmpeg 扩展需要 19
+        targetSdkVersion 28  // 对齐 tvboxosc
         versionCode 1
         versionName "1.0.0"
+        multiDexEnabled true  // 方法数 > 64K 必须开，对齐 tvboxosc
     }
 
     // ========== 三方案 productFlavors ==========
@@ -50,7 +57,6 @@ android {
         // 纯 64 位（新盒子）
         arm64 {
             dimension "abi"
-            minSdkVersion 21
             ndk { abiFilters "arm64-v8a" }
         }
     }
@@ -82,6 +88,7 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.debug
         }
         release {
             minifyEnabled false
@@ -136,11 +143,21 @@ dependencies {
     implementation files('libs/universal-image-loader-1.8.4-with-sources.jar')
 
     // ============= 播放器引擎 =============
-    // IjkPlayer 0.8.8 (RTMP/RTSP/HLS)
+    // IjkPlayer 0.8.8 (RTMP/RTSP/HLS fallback)
     implementation files('libs/ijkplayer-java-0.8.8.jar')
 
-    // ExoPlayer 2.9.6 (HLS/DASH/SmoothStreaming - 默认首选)
-    implementation files('libs/exoplayer-core-2.9.6.jar')
-    implementation files('libs/exoplayer-hls-2.9.6.jar')
-    implementation files('libs/exoplayer-ui-2.9.6.jar')
+    // ExoPlayer 2.19.1 (Maven — 默认首选引擎) —— 照抄 tvboxosc player/build.gradle
+    implementation 'com.google.android.exoplayer:exoplayer-core:2.19.1'
+    implementation 'com.google.android.exoplayer:exoplayer-hls:2.19.1'
+    implementation 'com.google.android.exoplayer:exoplayer-dash:2.19.1'
+    implementation 'com.google.android.exoplayer:exoplayer-smoothstreaming:2.19.1'
+    implementation 'com.google.android.exoplayer:exoplayer-rtsp:2.19.1'
+    implementation 'com.google.android.exoplayer:exoplayer-datasource:2.19.1'
+    implementation 'com.google.android.exoplayer:extension-rtmp:2.19.1'
+    // ffmpeg 音频软解码扩展 (Jellyfin fork) —— 老电视硬解失败时自动软解
+    implementation 'org.jellyfin.exoplayer:exoplayer-ffmpeg-extension:2.19.1+1'
+    // OkHttp —— tvboxosc 的 OkHttpDataSource 依赖
+    implementation 'com.squareup.okhttp3:okhttp:3.12.11'
+    // multidex —— 对齐 tvboxosc，targetSdk 28 + minSdk 19 必须
+    implementation 'androidx.multidex:multidex:2.0.1'
 }

@@ -42,6 +42,8 @@
                     android:layout_weight="1.0"
                     android:checked="true"
                     android:drawableTop="@drawable/bg_checkbox_icon_menu_0"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
                     android:text="@string/device" />
 
                 <RadioButton
@@ -49,6 +51,8 @@
                     style="@style/MMTabButton"
                     android:layout_weight="1.0"
                     android:drawableTop="@drawable/bg_checkbox_icon_menu_2"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
                     android:text="@string/control" />
 
                 <RadioButton
@@ -56,6 +60,8 @@
                     style="@style/MMTabButton"
                     android:layout_weight="1.0"
                     android:drawableTop="@drawable/bg_checkbox_icon_menu_3"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
                     android:text="@string/setting" />
             </RadioGroup>
 
