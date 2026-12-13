@@ -5,7 +5,10 @@
     android:orientation="vertical"
     android:gravity="center_horizontal"
     android:padding="32dp"
-    android:background="#1a1a2e" >
+    android:background="#1a1a2e"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:descendantFocusability="afterDescendants" >
 
     <!-- 投屏图标 -->
     <ImageView

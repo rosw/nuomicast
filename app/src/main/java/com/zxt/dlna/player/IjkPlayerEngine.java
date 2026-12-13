@@ -1,6 +1,7 @@
 package com.zxt.dlna.player;
 
 import android.content.Context;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.util.Log;
 
@@ -27,6 +28,7 @@ public class IjkPlayerEngine implements PlayerEngine {
     private IjkMediaPlayer mPlayer;
     private String mUri;
     private PlayerCallback mCallback;
+    private SurfaceHolder mPendingHolder;  // ★ 保存 holder —— setDisplay 可能在 prepareAsync 之前被调
 
     public IjkPlayerEngine(Context context) {
         mContext = context.getApplicationContext();
@@ -63,8 +65,29 @@ public class IjkPlayerEngine implements PlayerEngine {
 
     @Override
     public void setDisplay(SurfaceHolder holder) {
-        if (mPlayer != null) {
+        mPendingHolder = holder;
+        if (mPlayer != null && holder != null) {
+            // IjkMediaPlayer 需要同时 setDisplay(SurfaceHolder) + setSurface(Surface)
             mPlayer.setDisplay(holder);
+            Surface surface = holder.getSurface();
+            if (surface != null) {
+                mPlayer.setSurface(surface);
+            }
+            Log.i(TAG, "setDisplay OK");
+        } else {
+            Log.i(TAG, "setDisplay deferred (player=" + (mPlayer != null) + ", holder=" + (holder != null) + ")");
+        }
+    }
+
+    /** 内部：把 pending holder 绑到刚创建好的 mPlayer 上 */
+    private void applyPendingDisplay() {
+        if (mPendingHolder != null && mPlayer != null) {
+            mPlayer.setDisplay(mPendingHolder);
+            Surface surface = mPendingHolder.getSurface();
+            if (surface != null) {
+                mPlayer.setSurface(surface);
+            }
+            Log.i(TAG, "applyPendingDisplay OK");
         }
     }
 
@@ -79,6 +102,9 @@ public class IjkPlayerEngine implements PlayerEngine {
 
         try {
             mPlayer = new IjkMediaPlayer();
+
+            // ★ 关键：mPlayer 刚创建完就绑 Surface（如果之前 setDisplay 已被调用）
+            applyPendingDisplay();
 
             // 性能优化：低延迟 + 硬解优先 + 不缓冲过多
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1);

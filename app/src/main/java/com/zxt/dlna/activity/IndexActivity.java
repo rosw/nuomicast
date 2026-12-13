@@ -82,6 +82,9 @@ public class IndexActivity extends Activity {
 
         // 首次刷新
         refreshDisplay();
+
+        // ★ 关键：给第一个按钮初始焦点 —— 遥控器进来直接看到按钮高亮
+        mBtnRename.requestFocus();
     }
 
     private static int findEngineIndex(String value) {

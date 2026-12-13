@@ -22,6 +22,7 @@ public class NativePlayerEngine implements PlayerEngine {
     private MediaPlayer mPlayer;
     private String mUri;
     private PlayerCallback mCallback;
+    private SurfaceHolder mPendingHolder;
 
     public NativePlayerEngine(Context context) {
         mContext = context.getApplicationContext();
@@ -44,8 +45,15 @@ public class NativePlayerEngine implements PlayerEngine {
 
     @Override
     public void setDisplay(SurfaceHolder holder) {
+        mPendingHolder = holder;
         if (mPlayer != null && holder != null) {
             mPlayer.setDisplay(holder);
+        }
+    }
+
+    private void applyPendingDisplay() {
+        if (mPendingHolder != null && mPlayer != null) {
+            mPlayer.setDisplay(mPendingHolder);
         }
     }
 
@@ -60,6 +68,9 @@ public class NativePlayerEngine implements PlayerEngine {
 
         try {
             mPlayer = new MediaPlayer();
+
+            // ★ 关键：mPlayer 刚创建完就绑 Surface（如果之前 setDisplay 已被调用）
+            applyPendingDisplay();
 
             mPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override
