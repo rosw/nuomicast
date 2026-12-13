@@ -137,14 +137,12 @@ raop_server_start(raop_server_t* raop_server, const char* device_name, char* hw_
     if (err == DNSSD_ERROR_NOERROR) {
         dnssd_register_airplay(raop_server->dnssd, port + 1);
     } else {
-        raop_stop(raop_server->raop);
+        // ★ mDNS 注册失败（老电视盒子无 /dev/socket/mdnsd）→ 不影响 RAOP 监听
+        // Java 层用 jmdns 接管 mDNS 广播，原生层只管 RAOP RTSP 端口
+        LOGW("dnssd_register_raop failed (err=%d, no mdnsd daemon?), "
+             "continue RAOP without native mDNS — Java jmdns will handle it", err);
         dnssd_destroy(raop_server->dnssd);
-        MUTEX_UNLOCK(raop_server->run_mutex);
-        if (err == DNSSD_ERROR_NOSERVICE) {
-            return RAOP_SERVER_ERROR_DNSSD_NOSERVICE;
-        } else {
-            return RAOP_SERVER_ERROR_DNSSD_OTHER;
-        }
+        raop_server->dnssd = NULL;
     }
 
     LOGD("raop port = %d, airplay port = %d", port, port + 1);

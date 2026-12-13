@@ -7,6 +7,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -63,10 +64,13 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         super.onCreate();
         mInstance = this;
         startForegroundNotification();
-        // ★ 先起 native RAOP 层 → _raop._tcp mDNS 注册 → iOS 屏幕镜像能发现设备
+        // ★ 先起 native RAOP 层 —— 拿到端口（mDNS 注册现在交给 Java 层 jmdns）
         startNativeRaop();
-        // ★ 再起 AirPlay Video HTTP Server → _airplay._tcp mDNS → App 投屏按钮能发现
+        // ★ 再起 AirPlay Video HTTP Server —— Jetty 自动分配端口
         startAirPlayVideoHttp();
+        // ★ 两个都起来后，用 jmdns 统一注册 _raop._tcp + _airplay._tcp
+        //   jmdns 纯 Java UDP 组播，不依赖 Android /dev/socket/mdnsd
+        registerAllMdns();
         Log.i(TAG, "AirPlayService created");
     }
 
@@ -140,6 +144,69 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         if (mHttpServer != null) {
             mHttpServer.stop();
             mHttpServer = null;
+        }
+    }
+
+    /**
+     * ★ Java 层 jmdns 注册 —— 覆盖原生层（依赖 /dev/socket/mdnsd，老电视盒子没这个守护进程）
+     * 两个 AirPlay 服务用同一个 JmDNS 实例（同个 UDP 组播 socket），节省资源
+     *
+     * 注意：
+     *  - 必须等 StartActivity.getIp() 把 WiFi IP 写进 BaseApplication 后才能注册
+     *  - jmdns.JmDNS.create() 内部调 InetAddress.getHostName() (DNS 反查),
+     *    必须在后台线程执行，targetSdk 28 严格模式下主线程网络操作会抛异常
+     */
+    private void registerAllMdns() {
+        if (mHttpServer == null) {
+            Log.w(TAG, "mHttpServer is null — skip mDNS register");
+            return;
+        }
+        tryRegisterMdns(0);
+    }
+
+    private static final int MAX_MDNS_RETRIES = 5;
+    private final Handler mMdnsHandler = new Handler(android.os.Looper.getMainLooper());
+
+    private void tryRegisterMdns(int attempt) {
+        String hostAddr = com.zxt.dlna.application.BaseApplication.getHostAddress();
+        if (hostAddr == null || hostAddr.isEmpty()) {
+            if (attempt < MAX_MDNS_RETRIES) {
+                Log.i(TAG, "WiFi IP not ready yet, retry mDNS in 2s (attempt " + (attempt + 1) + "/" + MAX_MDNS_RETRIES + ")");
+                mMdnsHandler.postDelayed(() -> tryRegisterMdns(attempt + 1), 2000);
+            } else {
+                Log.w(TAG, "mDNS register FAILED: WiFi IP never became available after " + MAX_MDNS_RETRIES + " retries");
+            }
+            return;
+        }
+        // ★ 丢后台线程 — jmdns 创建有 DNS 反查，主线程 StrictMode 会拦
+        final String ip = hostAddr;
+        new Thread(() -> {
+            try {
+                doRegisterMdnsInBackground(ip);
+            } catch (Throwable t) {
+                Log.e(TAG, "mDNS register crashed in background", t);
+            }
+        }, "AirPlay-mDNS").start();
+    }
+
+    private void doRegisterMdnsInBackground(String ip) {
+        Log.i(TAG, "WiFi IP = " + ip + " → start jmdns mDNS register (background thread)");
+        // _raop._tcp（原生 RAOP RTSP 端口）
+        if (mRaopServer != null && mRaopServer.isStarted()) {
+            int raopPort = mRaopServer.getPort();
+            if (raopPort > 0) {
+                mHttpServer.registerRaopMdns(raopPort);
+            } else {
+                Log.w(TAG, "RAOP port=0 — skip _raop._tcp");
+            }
+        } else {
+            Log.w(TAG, "RaopServer not started — skip _raop._tcp");
+        }
+        // _airplay._tcp（Jetty HTTP 端口）
+        if (mHttpServer.isRunning() && mHttpServer.getPort() > 0) {
+            mHttpServer.registerAirplayMdns();
+        } else {
+            Log.w(TAG, "Jetty not running — skip _airplay._tcp");
         }
     }
 

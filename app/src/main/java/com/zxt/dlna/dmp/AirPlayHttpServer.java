@@ -29,7 +29,6 @@ import org.eclipse.jetty.servlet.ServletHolder;
 public class AirPlayHttpServer {
 
     private static final String TAG = "AirPlayHttpServer";
-    private static final int DEFAULT_PORT = 7100;
 
     // AirPlay 支持的 features bitfield —— nto.github.io/AirPlay 2.2 节
     private static final int FEATURES =
@@ -60,7 +59,8 @@ public class AirPlayHttpServer {
     public AirPlayHttpServer(Context context, AirPlayEventListener listener) {
         mContext = context.getApplicationContext();
         mListener = listener;
-        mPort = DEFAULT_PORT;
+        // ★ 不传固定端口，让系统自动分配空闲端口 —— 避免 EADDRINUSE
+        mPort = 0;
     }
 
     public int getPort()    { return mPort; }
@@ -69,7 +69,8 @@ public class AirPlayHttpServer {
     public synchronized boolean start() {
         if (mRunning) return true;
         try {
-            mJettyServer = new Server(mPort);
+            // ★ port=0 → 操作系统分配空闲端口，彻底避免 7100 被占
+            mJettyServer = new Server(0);
             ServletContextHandler ctx = new ServletContextHandler(ServletContextHandler.NO_SESSIONS);
             ctx.setContextPath("/");
 
@@ -87,11 +88,8 @@ public class AirPlayHttpServer {
             mJettyServer.start();
             mPort = mJettyServer.getConnectors()[0].getLocalPort();
 
-            // 注册 mDNS —— 让 iPhone 发现我们是一个支持 Video 的 AirPlay 设备
-            registerMdns();
-
-            mRunning = true;
             Log.i(TAG, "AirPlay Video HTTP Server started on port " + mPort);
+            mRunning = true;
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "start failed", t);
@@ -104,7 +102,7 @@ public class AirPlayHttpServer {
         if (!mRunning) return;
         mRunning = false;
         try {
-            unregisterMdns();
+            unregisterAllMdns();
         } catch (Throwable t) { /* ignore */ }
         try {
             if (mJettyServer != null) {
@@ -125,57 +123,137 @@ public class AirPlayHttpServer {
     byte[] getDeviceId()   { return NetUtils.getLocalMacAddress2(); }
     int getFeatures()      { return FEATURES; }
 
-    // ============ mDNS 注册 ============
+    // ============ mDNS 注册（全部用 jmdns —— 纯 Java UDP 组播，不依赖 Android mdnsd） ============
 
-    private Object mJmdnsInstance;
+    private Object mJmdnsInstance;          // 单例 JmDNS —— 注册两个服务共用
+    private Object mAirplayServiceInfo;    // _airplay._tcp
+    private Object mRaopServiceInfo;        // _raop._tcp
 
-    /** 用 jmdns 注册 _airplay._tcp，指向我们的 HTTP Server 端口 */
-    private void registerMdns() {
-        // jmdns 类是 lazy loaded（Android 首次调用时才初始化），用反射避免没装时崩溃
+    /** 懒加载 JmDNS 实例（IP 必须等 WiFi 连上后才能拿到） */
+    private Object getOrCreateJmdns() throws Exception {
+        if (mJmdnsInstance != null) return mJmdnsInstance;
+        String hostAddr = com.zxt.dlna.application.BaseApplication.getHostAddress();
+        if (hostAddr == null || hostAddr.isEmpty()) {
+            throw new IllegalStateException("WiFi IP not ready yet — mDNS deferred");
+        }
+        Class<?> jmdnsClass = Class.forName("javax.jmdns.JmDNS");
+        java.net.InetAddress local = java.net.InetAddress.getByName(hostAddr);
+        mJmdnsInstance = jmdnsClass.getMethod("create", java.net.InetAddress.class)
+                .invoke(null, local);
+        return mJmdnsInstance;
+    }
+
+    /** ★ 公共：注册 _airplay._tcp，指向 Jetty HTTP 端口 */
+    public boolean registerAirplayMdns() {
         try {
-            Class<?> jmdnsClass = Class.forName("javax.jmdns.JmDNS");
+            Object jmdns = getOrCreateJmdns();
             Class<?> serviceInfoClass = Class.forName("javax.jmdns.ServiceInfo");
-
-            java.net.InetAddress local = java.net.InetAddress.getByName(
-                    com.zxt.dlna.application.BaseApplication.getHostAddress());
-
-            Object jmdns = jmdnsClass.getMethod("create", java.net.InetAddress.class)
-                    .invoke(null, local);
-            mJmdnsInstance = jmdns;
-
-            // _airplay._tcp.local.
-            Object serviceInfo = serviceInfoClass
+            mAirplayServiceInfo = serviceInfoClass
                     .getMethod("create", String.class, String.class, int.class, int.class, int.class, java.util.Map.class)
                     .invoke(null,
                             "_airplay._tcp.local.",
                             getDeviceName() + "@" + NetUtils.bytesToHex(getDeviceId()).replace(":", ""),
                             mPort,
                             1, 0,
-                            buildMdnsTxt());
-            jmdnsClass.getMethod("registerService", serviceInfoClass).invoke(jmdns, serviceInfo);
-
+                            buildAirplayTxt());
+            jmdns.getClass().getMethod("registerService", serviceInfoClass).invoke(jmdns, mAirplayServiceInfo);
             Log.i(TAG, "mDNS _airplay._tcp registered on port " + mPort);
+            return true;
         } catch (ClassNotFoundException e) {
-            Log.w(TAG, "jmdns not available, skip mDNS register — iPhone 只能手动输入 IP");
+            Log.w(TAG, "jmdns not available — iPhone 只能手动输入 IP");
+            return false;
         } catch (Throwable t) {
-            Log.w(TAG, "registerMdns failed", t);
+            Log.w(TAG, "registerAirplayMdns failed", t);
+            return false;
         }
     }
 
-    private void unregisterMdns() {
+    /** ★ 公共：注册 _raop._tcp，指向原生 RAOP RTSP 端口 */
+    public boolean registerRaopMdns(int raopPort) {
+        try {
+            Object jmdns = getOrCreateJmdns();
+            Class<?> serviceInfoClass = Class.forName("javax.jmdns.ServiceInfo");
+            mRaopServiceInfo = serviceInfoClass
+                    .getMethod("create", String.class, String.class, int.class, int.class, int.class, java.util.Map.class)
+                    .invoke(null,
+                            "_raop._tcp.local.",
+                            getDeviceName() + "@" + NetUtils.bytesToHex(getDeviceId()).replace(":", ""),
+                            raopPort,
+                            1, 0,
+                            buildRaopTxt());
+            jmdns.getClass().getMethod("registerService", serviceInfoClass).invoke(jmdns, mRaopServiceInfo);
+            Log.i(TAG, "mDNS _raop._tcp registered on port " + raopPort);
+            return true;
+        } catch (ClassNotFoundException e) {
+            Log.w(TAG, "jmdns not available for _raop._tcp — iPhone 屏幕镜像可能搜不到");
+            return false;
+        } catch (Throwable t) {
+            Log.w(TAG, "registerRaopMdns failed", t);
+            return false;
+        }
+    }
+
+    public synchronized void unregisterAllMdns() {
         if (mJmdnsInstance == null) return;
         try {
+            // 先注销两个 service
+            try {
+                if (mAirplayServiceInfo != null) {
+                    mJmdnsInstance.getClass()
+                            .getMethod("unregisterService", Class.forName("javax.jmdns.ServiceInfo"))
+                            .invoke(mJmdnsInstance, mAirplayServiceInfo);
+                }
+                if (mRaopServiceInfo != null) {
+                    mJmdnsInstance.getClass()
+                            .getMethod("unregisterService", Class.forName("javax.jmdns.ServiceInfo"))
+                            .invoke(mJmdnsInstance, mRaopServiceInfo);
+                }
+            } catch (Throwable ignore) {}
+            // 再关整个 JmDNS
             mJmdnsInstance.getClass().getMethod("close").invoke(mJmdnsInstance);
         } catch (Throwable t) { /* ignore */ }
         mJmdnsInstance = null;
+        mAirplayServiceInfo = null;
+        mRaopServiceInfo = null;
     }
 
-    private java.util.Map<String, String> buildMdnsTxt() {
+    // ============ TXT 记录构建 ============
+
+    /** _airplay._tcp TXT 字段（和原生 dnssd.c 对齐） */
+    private java.util.Map<String, String> buildAirplayTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
-        txt.put("deviceid", NetUtils.bytesToHex(getDeviceId()).replace(":", "").toLowerCase());
-        txt.put("features", Integer.toHexString(FEATURES));
-        txt.put("model", android.os.Build.MODEL);
-        txt.put("srcvers", "1.0.0");
+        txt.put("deviceid",  NetUtils.bytesToHex(getDeviceId()).replace(":", "").toLowerCase());
+        txt.put("features",  Integer.toHexString(FEATURES));
+        txt.put("srcvers",   "1.0.0");
+        txt.put("model",     android.os.Build.MODEL);
+        txt.put("pw",        "false");
+        txt.put("pk",        "");
+        txt.put("rhd",       "1");
+        return txt;
+    }
+
+    /** _raop._tcp TXT 字段（严格对齐原生 dnssd.c 的标准字段） */
+    private java.util.Map<String, String> buildRaopTxt() {
+        java.util.HashMap<String, String> txt = new java.util.HashMap<>();
+        txt.put("ch",     "2");           // Audio channels
+        txt.put("cn",     "0,1,2,3");     // Audio codecs
+        txt.put("da",     "true");        // Decryption
+        txt.put("et",     "0");           // Encryption types
+        txt.put("vv",     "2");           // AirPlay version
+        txt.put("ft",     "0x5A000022");  // Features bitfield (screen mirroring + audio)
+        txt.put("am",     android.os.Build.MODEL);  // Model
+        txt.put("md",     "0,1,2");       // Metadata types
+        txt.put("rhd",    "1");           // Remote control
+        txt.put("pw",     "false");       // Password
+        txt.put("sr",     "44100");       // Sample rate
+        txt.put("ss",     "16");          // Sample size
+        txt.put("sv",     "true");        // Sender version
+        txt.put("tp",     "UDP");         // Transport
+        txt.put("txtvers","1");           // TXT record version
+        txt.put("sf",     "0x4");         // Status flags
+        txt.put("vs",     "65537");       // Protocol version
+        txt.put("vn",     "65537");       // Protocol name version
+        txt.put("pk",     "");            // Pairing
         return txt;
     }
 }
