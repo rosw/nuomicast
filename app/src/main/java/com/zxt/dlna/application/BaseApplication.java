@@ -1,55 +1,50 @@
 package com.zxt.dlna.application;
 
 import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.fourthline.cling.android.AndroidUpnpService;
+import org.fourthline.cling.android.AndroidUpnpServiceImpl;
 import org.fourthline.cling.support.model.DIDLContent;
+import org.seamless.util.logging.LoggingUtil;
 
 import com.nostra13.universalimageloader.cache.disc.naming.Md5FileNameGenerator;
 import com.nostra13.universalimageloader.core.ImageLoader;
 import com.nostra13.universalimageloader.core.ImageLoaderConfiguration;
 import com.nostra13.universalimageloader.core.assist.QueueProcessingType;
 import com.zxt.dlna.activity.SettingActivity;
-import com.zxt.dlna.dmp.ContentItem;
-import com.zxt.dlna.dmp.DeviceItem;
 import com.zxt.dlna.dmr.ZxtMediaRenderer;
+import com.zxt.dlna.util.FixedAndroidHandler;
+import com.zxt.dlna.util.SimpleLogger;
 
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.IBinder;
 import android.preference.PreferenceManager;
+import android.util.Log;
 
 public class BaseApplication extends Application {
 
-	public static DeviceItem deviceItem;
+    // ========== 旧字段 —— 其他 Activity 还在引用 ==========
+    public static DIDLContent didl;
+    public static com.zxt.dlna.dmp.DeviceItem deviceItem;
+    public static com.zxt.dlna.dmp.DeviceItem dmrDeviceItem;
+    public static boolean isLocalDmr = true;
+    public java.util.ArrayList<com.zxt.dlna.dmp.ContentItem> listMusic;
+    public java.util.ArrayList<com.zxt.dlna.dmp.ContentItem> listPhoto;
+    public java.util.ArrayList<com.zxt.dlna.dmp.ContentItem> listPlayMusic = new java.util.ArrayList();
+    public java.util.ArrayList<com.zxt.dlna.dmp.ContentItem> listVideo;
+    public java.util.ArrayList<com.zxt.dlna.dmp.ContentItem> listcontent;
+    public java.util.HashMap<String, java.util.ArrayList<com.zxt.dlna.dmp.ContentItem>> map;
+    public int position;
 
-	public DIDLContent didl;
-
-	public static DeviceItem dmrDeviceItem;
-	
-	public static boolean isLocalDmr = true;
-
-	public ArrayList<ContentItem> listMusic;
-
-	public ArrayList<ContentItem> listPhoto;
-
-	public ArrayList<ContentItem> listPlayMusic = new ArrayList();
-
-	public ArrayList<ContentItem> listVideo;
-
-	public ArrayList<ContentItem> listcontent;
-
-	public HashMap<String, ArrayList<ContentItem>> map;
-
-	// public MediaUtils mediaUtils;
-
-	public int position;
-
+    // ========== 新字段 ==========
 	public static AndroidUpnpService upnpService;
 
 	// 当前已注册的 MediaRenderer 实例 —— 用于改名时 unregister + re-register
@@ -63,42 +58,101 @@ public class BaseApplication extends Application {
 
 	private static String hostName;
 
+	private WifiManager.MulticastLock multicastLock;
+
 	@Override
 	public void onCreate() {
 		super.onCreate();
 		mContext = getApplicationContext();
 	    initImageLoader(getApplicationContext());
 	    initPlayerName();
+	    initCling();
 	}
 
 	/**
-	 * 首次启动时自动生成随机投屏名 "糯米XX" (XX = 2 位随机数)
-	 * 让用户设备列表里看到的名字更友好，不会全是 "Nuomi Cast Render"
+	 * 启动 Cling UPnP 服务 + 注册 MediaRenderer（开机即就绪）
+	 * 替代原来 DevicesActivity 里的 bindService —— UI 可以极简，但 DLNA 服务必须一直在
 	 */
-	private void initPlayerName() {
+	private void initCling() {
+		// Fix java.util.logging 与 Android 内置 logging 的桥接
+		LoggingUtil.resetRootHandler(new FixedAndroidHandler());
+		Logger.getLogger("org.teleal.cling").setLevel(Level.INFO);
+		Logger.getLogger("org.fourthline.cling").setLevel(Level.INFO);
+
+		// MulticastLock —— Android 9+ 必须拿锁才能发 UDP 组播 (SSDP)
 		try {
-			SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
-			String current = sp.getString("player_name", null);
-			if (current == null || current.isEmpty() || current.startsWith("Nuomi Cast")) {
-				// 未设置过 or 还是默认英文名 → 生成随机中文名
-				int suffix = 10 + (int) (Math.random() * 90);
-				String newName = "糯米" + suffix;
-				sp.edit().putString("player_name", newName).apply();
-				android.util.Log.i("NuomiCast", "自动生成投屏名: " + newName);
-			}
+			WifiManager wm = (WifiManager) getSystemService(WIFI_SERVICE);
+			multicastLock = wm.createMulticastLock("nuomicast_dlna");
+			multicastLock.setReferenceCounted(false);
+			multicastLock.acquire();
+			Log.i("NuomiCast", "MulticastLock acquired: " + multicastLock.isHeld());
 		} catch (Throwable t) {
-			android.util.Log.w("NuomiCast", "initPlayerName failed", t);
+			Log.w("NuomiCast", "MulticastLock failed", t);
+		}
+
+		// 绑定 Cling Service
+		try {
+			Intent intent = new Intent(this, AndroidUpnpServiceImpl.class);
+			getApplicationContext().bindService(intent, new ServiceConnection() {
+				@Override
+				public void onServiceConnected(ComponentName name, IBinder service) {
+					upnpService = (AndroidUpnpService) service;
+					Log.i("NuomiCast", "UPnP Service connected");
+					SimpleLogger.log(BaseApplication.this, SimpleLogger.INFO, "DLNA", "UPnP Service 已连接");
+
+					// 注册 MediaRenderer —— 用户不需要 DMS（媒体服务器），只注册投屏接收方
+					if (SettingActivity.getRenderOn(BaseApplication.this)) {
+						try {
+							mediaRenderer = new ZxtMediaRenderer(1, BaseApplication.this);
+							upnpService.getRegistry().addDevice(mediaRenderer.getDevice());
+							String fn = mediaRenderer.getDevice().getDetails().getFriendlyName();
+							Log.i("NuomiCast", "MediaRenderer registered, friendlyName=" + fn);
+							SimpleLogger.log(BaseApplication.this, SimpleLogger.INFO, "DLNA",
+									"MediaRenderer 已注册: " + fn);
+						} catch (Throwable t) {
+							Log.e("NuomiCast", "MediaRenderer register failed", t);
+						}
+					}
+
+					upnpService.getControlPoint().search();
+				}
+
+				@Override
+				public void onServiceDisconnected(ComponentName name) {
+					upnpService = null;
+					Log.w("NuomiCast", "UPnP Service disconnected");
+				}
+			}, Context.BIND_AUTO_CREATE);
+		} catch (Throwable t) {
+			Log.e("NuomiCast", "initCling failed", t);
 		}
 	}
 
 	/**
-	 * 用户改了 player_name 后调用：unregister 旧 MediaRenderer → re-register 新名字
-	 * 这样 SSDP 广播会带新的 friendlyName，其他设备重新发现就能看到新名字
+	 * 首次启动时自动生成随机投屏名 "糯米XX" (XX = 2 位随机数)
+	 */
+	private void initPlayerName() {
+		try {
+			android.content.SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+			String current = sp.getString("player_name", null);
+			if (current == null || current.isEmpty() || current.startsWith("Nuomi Cast")) {
+				int suffix = 10 + (int) (Math.random() * 90);
+				String newName = "糯米" + suffix;
+				sp.edit().putString("player_name", newName).apply();
+				Log.i("NuomiCast", "自动生成投屏名: " + newName);
+			}
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "initPlayerName failed", t);
+		}
+	}
+
+	/**
+	 * 用户改了 player_name 后调用：unregister 旧 → re-register 新
 	 */
 	public static void restartMediaRenderer(Context ctx) {
 		try {
 			if (upnpService == null) return;
-			android.util.Log.i("NuomiCast", "restartMediaRenderer 旧实例: " + (mediaRenderer != null));
+			Log.i("NuomiCast", "restartMediaRenderer, old=" + (mediaRenderer != null));
 			if (mediaRenderer != null) {
 				upnpService.getRegistry().removeDevice(mediaRenderer.getDevice());
 				mediaRenderer = null;
@@ -107,12 +161,12 @@ public class BaseApplication extends Application {
 				mediaRenderer = new ZxtMediaRenderer(1, ctx);
 				upnpService.getRegistry().addDevice(mediaRenderer.getDevice());
 				String newName = SettingActivity.getRenderName(ctx);
-				android.util.Log.i("NuomiCast", "MediaRenderer 已重启，新 friendlyName=" + newName);
-				// 重新发起 SSDP 搜索，让名字生效更快
+				Log.i("NuomiCast", "MediaRenderer 重启完成, friendlyName=" + newName);
+				SimpleLogger.log(ctx, SimpleLogger.INFO, "DLNA", "MediaRenderer 重启: " + newName);
 				upnpService.getControlPoint().search();
 			}
 		} catch (Throwable t) {
-			android.util.Log.e("NuomiCast", "restartMediaRenderer failed", t);
+			Log.e("NuomiCast", "restartMediaRenderer failed", t);
 		}
 	}
 
@@ -122,7 +176,6 @@ public class BaseApplication extends Application {
 
 	public static void setLocalIpAddress(InetAddress inetAddr) {
 		inetAddress = inetAddr;
-
 	}
 
 	public static InetAddress getLocalIpAddress() {
@@ -144,20 +197,14 @@ public class BaseApplication extends Application {
 	public static void setHostName(String hostName) {
 		BaseApplication.hostName = hostName;
 	}
-	
+
 	public static void initImageLoader(Context context) {
-        // This configuration tuning is custom. You can tune every option, you may tune some of them, 
-        // or you can create default configuration by
-        //  ImageLoaderConfiguration.createDefault(this);
-        // method.
         ImageLoaderConfiguration config = new ImageLoaderConfiguration.Builder(context)
                 .threadPriority(Thread.NORM_PRIORITY - 2)
                 .denyCacheImageMultipleSizesInMemory()
                 .discCacheFileNameGenerator(new Md5FileNameGenerator())
                 .tasksProcessingOrder(QueueProcessingType.LIFO)
-                .enableLogging() // Not necessary in common
                 .build();
-        // Initialize ImageLoader with configuration.
         ImageLoader.getInstance().init(config);
     }
 }

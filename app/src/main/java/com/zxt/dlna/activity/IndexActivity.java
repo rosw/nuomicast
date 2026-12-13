@@ -1,170 +1,162 @@
 package com.zxt.dlna.activity;
 
-import android.app.TabActivity;
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
+import android.preference.PreferenceManager;
+import android.text.InputType;
+import android.util.Log;
 import android.view.KeyEvent;
-import android.view.Menu;
-import android.view.MenuItem;
 import android.view.View;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
-import android.widget.RadioGroup.OnCheckedChangeListener;
-import android.widget.TabHost;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.widget.Toast;
+
 import com.zxt.dlna.R;
+import com.zxt.dlna.application.BaseApplication;
 
-@SuppressWarnings("deprecation")
-public class IndexActivity extends TabActivity {
+public class IndexActivity extends Activity {
 
-	public static TabHost mTabHost;
+    // ========== 兼容旧 Activity 引用 —— 现在不走 Tab 了，这些是空操作 ==========
+    @Deprecated
+    public static final android.widget.TabHost mTabHost = null;
 
-	private static RadioButton mDeviceRb;
-	private static RadioButton mSettingsRb;
+    @Deprecated
+    public static void setSelect() {
+        // no-op: Control Tab removed
+    }
 
-	@Override
-	protected void onCreate(Bundle savedInstanceState) {
-		super.onCreate(savedInstanceState);
-		setContentView(R.layout.index);
-		findViews();
-	}
+    private static final String TAG = "IndexActivity";
 
-	private void findViews() {
+    private TextView mTvPlayerName;
+    private TextView mTvNetworkStatus;
+    private TextView mTvServiceStatus;
+    private Button mBtnRename;
+    private Button mBtnLogs;
 
-		mDeviceRb = (RadioButton) findViewById(R.id.main_tab_devices);
-		mSettingsRb = (RadioButton) findViewById(R.id.main_tab_settings);
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.index);
 
-		mTabHost = this.getTabHost();
+        mTvPlayerName = findViewById(R.id.tv_player_name);
+        mTvNetworkStatus = findViewById(R.id.tv_network_status);
+        mTvServiceStatus = findViewById(R.id.tv_service_status);
+        mBtnRename = findViewById(R.id.btn_rename);
+        mBtnLogs = findViewById(R.id.btn_logs);
 
-		TabHost.TabSpec spec;
-		Intent intent;
+        mBtnRename.setOnClickListener(v -> showRenameDialog());
+        mBtnLogs.setOnClickListener(v -> {
+            Intent intent = new Intent(this, LogViewerActivity.class);
+            startActivity(intent);
+        });
 
-		intent = new Intent().setClass(this, DevicesActivity.class);
-		spec = mTabHost.newTabSpec(getString(R.string.device))
-				.setIndicator(getString(R.string.device)).setContent(intent);
-		mTabHost.addTab(spec);
+        // 首次刷新
+        refreshDisplay();
+    }
 
-		intent = new Intent().setClass(this, SettingActivity.class);
-		spec = mTabHost.newTabSpec(getString(R.string.setting))
-				.setIndicator(getString(R.string.setting)).setContent(intent);
-		mTabHost.addTab(spec);
-		mTabHost.setCurrentTab(0);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshDisplay();
+    }
 
-		RadioGroup radioGroup = (RadioGroup) this
-				.findViewById(R.id.main_tab_group);
-		radioGroup.setOnCheckedChangeListener(new OnCheckedChangeListener() {
+    /**
+     * 刷新投屏名称 / IP / 服务状态
+     */
+    private void refreshDisplay() {
+        // 投屏名
+        String name = PreferenceManager.getDefaultSharedPreferences(this)
+                .getString("player_name", getString(R.string.player_name_local));
+        mTvPlayerName.setText(name);
 
-			@Override
-			public void onCheckedChanged(RadioGroup group, int checkedId) {
-				switch (checkedId) {
-				case R.id.main_tab_devices:
-					mTabHost.setCurrentTab(0);
-					break;
-				case R.id.main_tab_settings:
-					mTabHost.setCurrentTab(1);
-					break;
-				default:
-					break;
-				}
-			}
-		});
-	}
+        // IP
+        String ip = BaseApplication.getHostAddress();
+        if (ip != null && !ip.isEmpty()) {
+            mTvNetworkStatus.setText("WiFi: " + ip);
+            mTvNetworkStatus.setTextColor(0xff88cc88);
+        } else {
+            mTvNetworkStatus.setText("WiFi: 未连接");
+            mTvNetworkStatus.setTextColor(0xffcc8888);
+        }
 
-	@Override
-	public boolean onCreateOptionsMenu(Menu menu) {
-		menu.add(0, 0, 0, R.string.menu_exit).setIcon(
-				android.R.drawable.ic_menu_close_clear_cancel);
-		return true;
-	}
+        // 服务状态
+        if (BaseApplication.upnpService != null && BaseApplication.mediaRenderer != null) {
+            mTvServiceStatus.setText("✓ 投屏服务运行中");
+            mTvServiceStatus.setTextColor(0xff88cc88);
+        } else {
+            mTvServiceStatus.setText("○ 等待服务启动...");
+            mTvServiceStatus.setTextColor(0xffccaa66);
+            // 延迟 2s 再刷一次（等待 Cling bindService）
+            mHandler.sendEmptyMessageDelayed(MSG_REFRESH, 2000);
+        }
+    }
 
-	@Override
-	public boolean onOptionsItemSelected(MenuItem item) {
-		switch (item.getItemId()) {
-		case 0:
-			finish();
-			System.exit(0);
-			break;
-		}
-		return false;
-	}
+    private static final int MSG_REFRESH = 1;
+    private final Handler mHandler = new Handler() {
+        @Override
+        public void handleMessage(Message msg) {
+            if (msg.what == MSG_REFRESH) refreshDisplay();
+        }
+    };
 
-	/**
-	 * @deprecated ContentActivity 旧调用 —— Control Tab 已删除，变成空操作
-	 */
-	@Deprecated
-	public static void setSelect() {
-		// no-op: Control Tab removed, nothing to select
-	}
+    /**
+     * 改名对话框 —— 改完自动重启 MediaRenderer
+     */
+    private void showRenameDialog() {
+        String current = PreferenceManager.getDefaultSharedPreferences(this)
+                .getString("player_name", getString(R.string.player_name_local));
 
-	/**
-	 * 焦点链：子页面 ↔ TabBar
-	 * - KEYCODE_DPAD_DOWN 从子页面把焦点传给当前选中的 Tab
-	 * - KEYCODE_DPAD_UP 从 TabBar 把焦点传给子页面第一个可聚焦元素
-	 * - KEYCODE_DPAD_LEFT/RIGHT 在 TabBar 内部切换 Tab
-	 * - KEYCODE_ENTER 焦点在 TabBar 时触发选中
-	 */
-	@Override
-	public boolean dispatchKeyEvent(KeyEvent event) {
-		if (event.getAction() == KeyEvent.ACTION_DOWN) {
-			View currentFocus = getCurrentFocus();
-			int keyCode = event.getKeyCode();
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setText(current);
+        input.setSelectAllOnFocus(true);
 
-			boolean focusOnTabBar = currentFocus != null && (
-					currentFocus.getId() == R.id.main_tab_devices
-					|| currentFocus.getId() == R.id.main_tab_settings);
+        new AlertDialog.Builder(this)
+                .setTitle("修改投屏名称")
+                .setView(input)
+                .setPositiveButton("确定", (dialog, which) -> {
+                    String newName = input.getText().toString().trim();
+                    if (newName.isEmpty()) {
+                        Toast.makeText(this, "名称不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    PreferenceManager.getDefaultSharedPreferences(this)
+                            .edit()
+                            .putString("player_name", newName)
+                            .apply();
+                    Log.i(TAG, "投屏名改为: " + newName);
 
-			if (focusOnTabBar) {
-				if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-					currentFocus.performClick();
-					return true;
-				}
-				if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-					View firstInChild = findFocusableViewInChildren();
-					if (firstInChild != null) {
-						firstInChild.requestFocus();
-						return true;
-					}
-				}
-				if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-					boolean right = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
-					RadioButton next = currentFocus == mDeviceRb
-							? (right ? mSettingsRb : mSettingsRb)
-							: (right ? mDeviceRb : mDeviceRb);
-					next.requestFocus();
-					next.setChecked(true);
-					mTabHost.setCurrentTab(next == mDeviceRb ? 0 : 1);
-					return true;
-				}
-			} else {
-				if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-					RadioButton active = (mDeviceRb != null && mDeviceRb.isChecked())
-							? mDeviceRb : mSettingsRb;
-					if (active != null) {
-						active.requestFocus();
-						return true;
-					}
-				}
-			}
-		}
-		return super.dispatchKeyEvent(event);
-	}
+                    // 重启 MediaRenderer 让新名字生效
+                    BaseApplication.restartMediaRenderer(this);
 
-	// 找到 Tab content 里（子 Activity）的第一个可聚焦 View
-	private View findFocusableViewInChildren() {
-		if (mTabHost == null) return null;
-		View tabContent = mTabHost.findViewById(android.R.id.tabcontent);
-		if (tabContent == null) return null;
-		return findFirstFocusable(tabContent);
-	}
+                    Toast.makeText(this, "已修改为 \"" + newName + "\"", Toast.LENGTH_SHORT).show();
+                    refreshDisplay();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
 
-	private View findFirstFocusable(View v) {
-		if (v.isFocusable() && v.getVisibility() == View.VISIBLE) return v;
-		if (v instanceof android.view.ViewGroup) {
-			android.view.ViewGroup g = (android.view.ViewGroup) v;
-			for (int i = 0; i < g.getChildCount(); i++) {
-				View r = findFirstFocusable(g.getChildAt(i));
-				if (r != null) return r;
-			}
-		}
-		return null;
-	}
+    // ========== 遥控器焦点链 ==========
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            View currentFocus = getCurrentFocus();
+            if (currentFocus != null) {
+                int keyCode = event.getKeyCode();
+                // Enter / 中间键触发点击
+                if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                    currentFocus.performClick();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
 }

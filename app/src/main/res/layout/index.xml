@@ -1,75 +1,89 @@
 <?xml version="1.0" encoding="utf-8"?>
-<TabHost xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@android:id/tabhost"
-    android:layout_width="fill_parent"
-    android:layout_height="fill_parent" >
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:padding="32dp"
+    android:background="#1a1a2e" >
 
-    <LinearLayout
-        android:layout_width="fill_parent"
-        android:layout_height="fill_parent"
-        android:background="@color/bg_gray"
-        android:orientation="vertical" >
+    <!-- 投屏图标 -->
+    <ImageView
+        android:layout_width="80dp"
+        android:layout_height="80dp"
+        android:layout_marginTop="60dp"
+        android:contentDescription="@null"
+        android:src="@drawable/icon_voc_up_selector" />
 
-        <FrameLayout
-            android:id="@android:id/tabcontent"
-            android:layout_width="fill_parent"
-            android:layout_height="0.0dip"
-            android:layout_weight="1.0" />
+    <!-- 应用标题 -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:text="@string/appName"
+        android:textColor="#ffffff"
+        android:textSize="28sp"
+        android:textStyle="bold" />
 
-        <TabWidget
-            android:id="@android:id/tabs"
-            android:layout_width="fill_parent"
-            android:layout_height="wrap_content"
-            android:layout_weight="0.0"
-            android:visibility="gone" />
+    <!-- 当前投屏名称 -->
+    <TextView
+        android:id="@+id/tv_player_name"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:textColor="#ffd700"
+        android:textSize="22sp"
+        android:textStyle="bold" />
 
-        <FrameLayout
-            android:layout_width="fill_parent"
-            android:layout_height="wrap_content" >
+    <!-- 网络状态 -->
+    <TextView
+        android:id="@+id/tv_network_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="#aaaaaa"
+        android:textSize="16sp" />
 
-            <RadioGroup
-                android:id="@+id/main_tab_group"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom"
-                android:background="@drawable/bottom_bg"
-                android:gravity="bottom"
-                android:orientation="horizontal" >
+    <!-- 服务状态 -->
+    <TextView
+        android:id="@+id/tv_service_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="#88cc88"
+        android:textSize="14sp" />
 
-                <RadioButton
-                    android:id="@+id/main_tab_devices"
-                    style="@style/MMTabButton"
-                    android:layout_weight="1.0"
-                    android:checked="true"
-                    android:drawableTop="@drawable/bg_checkbox_icon_menu_0"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:text="@string/device" />
+    <Space
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 
-                <RadioButton
-                    android:id="@+id/main_tab_settings"
-                    style="@style/MMTabButton"
-                    android:layout_weight="1.0"
-                    android:drawableTop="@drawable/bg_checkbox_icon_menu_3"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:text="@string/setting" />
-            </RadioGroup>
+    <!-- 改名按钮 -->
+    <Button
+        android:id="@+id/btn_rename"
+        android:layout_width="240dp"
+        android:layout_height="56dp"
+        android:layout_marginBottom="16dp"
+        android:background="#3d3d5c"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:text="改名"
+        android:textColor="#ffffff"
+        android:textSize="18sp" />
 
-            <TextView
-                android:id="@+id/main_tab_new_message"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center_horizontal|top"
-                android:layout_marginLeft="60dip"
-                android:layout_marginTop="1dip"
-                android:background="@drawable/tips"
-                android:gravity="center"
-                android:text="1"
-                android:textColor="#ffffff"
-                android:textSize="10sp"
-                android:visibility="gone" />
-        </FrameLayout>
-    </LinearLayout>
+    <!-- 看日志按钮 -->
+    <Button
+        android:id="@+id/btn_logs"
+        android:layout_width="240dp"
+        android:layout_height="56dp"
+        android:layout_marginBottom="60dp"
+        android:background="#3d3d5c"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:text="看日志"
+        android:textColor="#ffffff"
+        android:textSize="18sp" />
 
-</TabHost>
+</LinearLayout>

@@ -257,26 +257,76 @@ public class GPlayer extends Activity implements
     // ============ 按键 / 点击 ============
 
     @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            long now = System.currentTimeMillis();
-            if (now - mLastBackTime < 2000 && mBackCount >= 1) {
-                // 2 秒内第二次按 BACK → 退出
-                exit();
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int keyCode = event.getKeyCode();
+
+            // BACK 键 —— 双击退出
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                long now = System.currentTimeMillis();
+                if (now - mLastBackTime < 2000 && mBackCount >= 1) {
+                    exit();
+                    return true;
+                }
+                mBackCount = 1;
+                mLastBackTime = now;
+                Toast.makeText(this, R.string.player_exit, Toast.LENGTH_SHORT).show();
+                mHandler.removeMessages(MSG_RESET_BACK_COUNT);
+                mHandler.sendEmptyMessageDelayed(MSG_RESET_BACK_COUNT, 3000);
                 return true;
             }
-            // 第一次按 → 提示不退出
-            mBackCount = 1;
-            mLastBackTime = now;
-            Toast.makeText(this, R.string.player_exit, Toast.LENGTH_SHORT).show();
-            // 3 秒后自动重置
-            mHandler.removeMessages(MSG_RESET_BACK_COUNT);
-            mHandler.sendEmptyMessageDelayed(MSG_RESET_BACK_COUNT, 3000);
-            return true;
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            mHandler.sendEmptyMessageDelayed(MSG_VOLUME_CHANGED, 100);
+
+            // Enter / DPAD_CENTER —— 遥控器点击
+            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                View focus = getCurrentFocus();
+                if (focus != null && focus.isClickable()) {
+                    focus.performClick();
+                    // 保持焦点 + 隐藏控制条计时
+                    mHandler.removeMessages(MSG_HIDDEN_CONTROL);
+                    mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
+                    return true;
+                }
+            }
+
+            // DPAD LEFT/RIGHT 在 SeekBar 上 —— 10 秒快退/快进
+            View focus = getCurrentFocus();
+            if (focus == mSeekBarProgress || focus == mSeekBarSound) {
+                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && focus == mSeekBarProgress) {
+                    seekRelative(-10000);
+                    mHandler.removeMessages(MSG_HIDDEN_CONTROL);
+                    mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && focus == mSeekBarProgress) {
+                    seekRelative(10000);
+                    mHandler.removeMessages(MSG_HIDDEN_CONTROL);
+                    mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
+                    return true;
+                }
+            }
+
+            // 任何按键都亮一下控制条（如果隐藏了）
+            if (mLayoutTop.getVisibility() != View.VISIBLE) {
+                mLayoutTop.setVisibility(View.VISIBLE);
+                mLayoutBottom.setVisibility(View.VISIBLE);
+                mHandler.removeMessages(MSG_HIDDEN_CONTROL);
+                mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
+            }
         }
-        return super.onKeyDown(keyCode, event);
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** 相对 seek —— 用于遥控器左/右键快进快退 */
+    private void seekRelative(int deltaMs) {
+        if (mPlayerEngine == null) return;
+        int cur = mPlayerEngine.getCurrentPosition();
+        int dur = mPlayerEngine.getDuration();
+        int target = Math.max(0, Math.min(dur > 0 ? dur : cur + deltaMs, cur + deltaMs));
+        mPlayerEngine.seekTo(target);
+        if (mMediaListener != null) mMediaListener.positionChanged(target);
+        // 刷新进度条显示
+        mSeekBarProgress.setProgress(target);
+        mTextViewTime.setText(Utils.secToTime(target / 1000));
     }
 
     @Override
