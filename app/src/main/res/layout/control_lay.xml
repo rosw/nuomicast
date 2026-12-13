@@ -44,6 +44,9 @@
             android:layout_height="30dip"
             android:layout_alignParentLeft="true"
             android:layout_marginLeft="20dip"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
             android:contentDescription="@null"
             android:scaleType="center"
             android:src="@drawable/icon_voc_up_selector" />
@@ -53,6 +56,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_centerInParent="true"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
             android:contentDescription="@null" />
 
         <ImageView
@@ -61,6 +67,9 @@
             android:layout_height="30dip"
             android:layout_alignParentRight="true"
             android:layout_marginRight="20dip"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
             android:contentDescription="@null"
             android:scaleType="center"
             android:src="@drawable/icon_voc_down_selector" />
@@ -89,6 +98,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_centerInParent="true"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
             android:contentDescription="@null" />
 
         <TextView
@@ -109,6 +121,8 @@
         android:layout_height="wrap_content"
         android:layout_above="@id/media_play_lay"
         android:layout_centerHorizontal="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
         android:maxHeight="0.5dp"
         android:minHeight="0.5dp"
         android:paddingLeft="10dip"
