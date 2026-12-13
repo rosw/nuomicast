@@ -10,6 +10,32 @@
 **/bin/
 **/gen/
 **/out/
+
+# ★ C / C++ 编译临时产物（源码在 src/main/cpp/ 保留，产物忽略）
+app/.cxx/
+**/*.o
+**/*.obj
+**/*.lo
+**/*.la
+**/*.dylib
+**/*.dll
+**/*.exe
+**/*.ninja
+**/*.ninja_deps
+**/*.ninja_log
+**/CMakeCache.txt
+**/cmake_install.cmake
+**/CMakeOutput.log
+**/cmake.check_cache
+**/compile_commands.json
+**/*.bin
+**/*.log
+**/TargetDirectories.txt
+**/rules.ninja
+**/build.ninja
+**/android_gradle_build*.json
+**/metadata_generation_command.txt
+**/prefab_config.json
 # 提交 gradle wrapper，但忽略缓存
 # 签名
 *.keystore

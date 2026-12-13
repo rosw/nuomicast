@@ -114,6 +114,10 @@ public class GPlayer extends Activity implements
     private PowerManager mPowerManager;
     private KeyguardManager mKeyguardManager;
 
+    // ========== AirPlay Mirroring 模式 ==========
+    private RaopServer mRaopServer;
+    private boolean mIsAirPlayMode = false;
+
     // 引擎 fallback 链 —— 记住已经试过哪些，别死循环
     private static final String[] ENGINE_FALLBACK_CHAIN = {
             PlayerEngineFactory.ENGINE_EXOPLAYER,
@@ -156,6 +160,50 @@ public class GPlayer extends Activity implements
 
         // ★ 屏幕常亮 + 强制唤醒 —— 投屏期间绝不允许 TV 自动休眠
         keepScreenOnAndWakeUp();
+
+        // ★ AirPlay Mirroring 模式 —— 由 AirPlayService 拉起
+        String action = intent.getAction();
+        if (AirPlayService.ACTION_AIRPLAY.equals(action)) {
+            mIsAirPlayMode = true;
+            String deviceName = intent.getStringExtra("airplay_device_name");
+            byte[] mac = intent.getByteArrayExtra("airplay_mac");
+            Log.i(LOGTAG, "AirPlay Mirroring mode: deviceName=" + deviceName);
+
+            // RaopServer 构造里会自动 surfaceHolder.addCallback(this)
+            // 所以 VideoPlayer 在 surfaceChanged 时自动初始化 MediaCodec
+            mRaopServer = new RaopServer(surfaceView);
+            // ★ 连接通知 —— 第一帧到达弹 Toast
+            mRaopServer.setOnConnectListener(new RaopServer.OnConnectListener() {
+                @Override public void onMirroringConnected() {
+                    runOnUiThread(() -> {
+                        android.widget.Toast.makeText(GPlayer.this,
+                                "AirPlay 屏幕镜像已连接",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                }
+                @Override public void onMirroringDisconnected() {
+                    runOnUiThread(() -> {
+                        android.widget.Toast.makeText(GPlayer.this,
+                                "AirPlay 屏幕镜像已断开",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                        exit();
+                    });
+                }
+            });
+            mRaopServer.startServer(
+                    deviceName != null ? deviceName : "DroidDLNA TV",
+                    mac != null ? mac : new byte[]{0, 0, 0, 0, 0, 0},
+                    0);
+            Log.i(LOGTAG, "RaopServer started, port=" + mRaopServer.getPort());
+
+        // ★ AirPlay Video 模式 —— iPhone 发 URL，我们 PlayerEngine 拉（和 DLNA 同构）
+        } else if (AirPlayService.ACTION_AIRPLAY_VIDEO.equals(action)) {
+            mIsAirPlayMode = true;
+            Log.i(LOGTAG, "AirPlay Video mode: playURI=" + playURI);
+            if (!TextUtils.isEmpty(playURI)) {
+                startPlayback(playURI);
+            }
+        }
     }
 
     @Override
@@ -302,6 +350,10 @@ public class GPlayer extends Activity implements
     // ============ 退出 ============
 
     private void exit() {
+        if (mRaopServer != null) {
+            mRaopServer.stopServer();
+            mRaopServer = null;
+        }
         releaseScreenWakeLock();
         releaseEngine();
         finish();
@@ -900,6 +952,10 @@ public class GPlayer extends Activity implements
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(Action.DMR);
         intentFilter.addAction(Action.VIDEO_PLAY);
+        // ★ AirPlay Video 控制（Rate = 播放/暂停, Scrub = 跳转, Stop = 退出）
+        intentFilter.addAction("com.zxt.dlna.dmp.AirPlay.RATE");
+        intentFilter.addAction("com.zxt.dlna.dmp.AirPlay.SCRUB");
+        intentFilter.addAction("com.zxt.dlna.dmp.AirPlay.STOP");
         registerReceiver(this.playRecevieBrocast, intentFilter);
     }
 
@@ -916,6 +972,11 @@ public class GPlayer extends Activity implements
             String action = intent.getAction();
             String helpAction = intent.getStringExtra("helpAction");
 
+            // ★ AirPlay 控制命令 —— action 直接就是 AirPlay 命令名
+            if (action != null && action.startsWith("com.zxt.dlna.dmp.AirPlay.")) {
+                handleAirPlayCommand(action, intent);
+                return;
+            }
             if (TextUtils.isEmpty(helpAction)) return;
 
             switch (helpAction) {
@@ -947,6 +1008,38 @@ public class GPlayer extends Activity implements
                     break;
                 default:
                     break;
+            }
+        }
+    }
+
+    /** AirPlay Video 控制命令 —— 复用 PlayerEngine，无需特殊处理 */
+    private void handleAirPlayCommand(String action, Intent intent) {
+        switch (action) {
+            case "com.zxt.dlna.dmp.AirPlay.RATE": {
+                float rate = intent.getFloatExtra("rate", 1f);
+                Log.i(LOGTAG, "AirPlay RATE: " + rate);
+                if (rate == 0f) {
+                    pause();
+                } else {
+                    start();
+                }
+                updatePausePlay();
+                break;
+            }
+            case "com.zxt.dlna.dmp.AirPlay.SCRUB": {
+                double normPos = intent.getDoubleExtra("position", 0);
+                int dur = getDuration();
+                int absPos = (int) (normPos * dur);
+                Log.i(LOGTAG, "AirPlay SCRUB: norm=" + normPos + " → abs=" + absPos + "/" + dur);
+                boolean wasPlaying = mPlayerEngine != null && mPlayerEngine.isPlaying();
+                seekTo(absPos);
+                if (wasPlaying) start();
+                break;
+            }
+            case "com.zxt.dlna.dmp.AirPlay.STOP": {
+                Log.i(LOGTAG, "AirPlay STOP");
+                exit();
+                break;
             }
         }
     }

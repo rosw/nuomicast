@@ -26,13 +26,30 @@ public class SettingActivity extends PreferenceActivity {
 		addPreferencesFromResource(R.xml.preference);
 		addTitleBar();
 
-		// ★ 监听设置变化 —— player_name 改名 or dmr_status 开关 → 重启 MediaRenderer
+		// ★ 监听设置变化
+		// player_name 改名 → 重启 MediaRenderer + AirPlay（设备名统一，必须一起改）
+		// dmr_status     → 只重启 MediaRenderer
+		// airplay_status → 单独控制 AirPlay Service 启停
 		mPrefListener = new SharedPreferences.OnSharedPreferenceChangeListener() {
 			@Override
 			public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
-				if ("player_name".equals(key) || "dmr_status".equals(key)) {
-					android.util.Log.i("NuomiCast", "设置变更: " + key + " → 重启 MediaRenderer");
+				if ("player_name".equals(key)) {
+					android.util.Log.i("NuomiCast", "设置变更: player_name → 重启 MediaRenderer + AirPlay");
 					BaseApplication.restartMediaRenderer(SettingActivity.this);
+					if (sp.getBoolean("airplay_status", false)) {
+						com.zxt.dlna.dmp.AirPlayService.restart(SettingActivity.this);
+					}
+				} else if ("dmr_status".equals(key)) {
+					android.util.Log.i("NuomiCast", "设置变更: dmr_status → 重启 MediaRenderer");
+					BaseApplication.restartMediaRenderer(SettingActivity.this);
+				} else if ("airplay_status".equals(key)) {
+					boolean on = sp.getBoolean("airplay_status", false);
+					android.util.Log.i("NuomiCast", "设置变更: airplay_status → " + on);
+					Intent intent = new Intent(SettingActivity.this, com.zxt.dlna.dmp.AirPlayService.class);
+					intent.setAction(on
+							? com.zxt.dlna.dmp.AirPlayService.ACTION_START
+							: com.zxt.dlna.dmp.AirPlayService.ACTION_STOP);
+					SettingActivity.this.startService(intent);
 				}
 			}
 		};
@@ -62,6 +79,12 @@ public class SettingActivity extends PreferenceActivity {
 		SharedPreferences prefs = PreferenceManager
 				.getDefaultSharedPreferences(context);
 		return prefs.getBoolean("dmr_status", true);
+	}
+
+	public static boolean getAirPlayOn(Context context) {
+		SharedPreferences prefs = PreferenceManager
+				.getDefaultSharedPreferences(context);
+		return prefs.getBoolean("airplay_status", false);
 	}
 
 	public static String getRenderName(Context context) {

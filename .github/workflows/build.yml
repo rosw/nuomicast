@@ -56,7 +56,24 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-33 build-tools;33.0.3 platform-tools'
+          packages: >
+            platforms;android-33
+            platforms;android-34
+            build-tools;33.0.3
+            build-tools;34.0.0
+            platform-tools
+            ndk;27.0.12077973
+            cmake;3.22.1
+
+      - name: Verify NDK & CMake
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK_DIR=$SDK_DIR"
+          ls -la "$SDK_DIR/ndk/" 2>/dev/null || echo "::error::NDK not installed"
+          ls -la "$SDK_DIR/cmake/" 2>/dev/null || echo "::error::CMake not installed"
+          "$SDK_DIR/cmake/3.22.1/bin/cmake" --version 2>/dev/null || true
+          echo "--- NDK dirs ---"
+          find "$SDK_DIR/ndk" -maxdepth 2 -type d | head -10
 
       - name: Write local.properties
         run: |

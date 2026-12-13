@@ -115,6 +115,19 @@ public class BaseApplication extends Application {
 					}
 
 					upnpService.getControlPoint().search();
+
+					// ★ AirPlay —— 用户打开过 airplay_status 就自动启动 AirPlayService
+					if (SettingActivity.getAirPlayOn(BaseApplication.this)) {
+						try {
+							Intent apIntent = new Intent(BaseApplication.this,
+									com.zxt.dlna.dmp.AirPlayService.class);
+							apIntent.setAction(com.zxt.dlna.dmp.AirPlayService.ACTION_START);
+							BaseApplication.this.startService(apIntent);
+							Log.i("NuomiCast", "AirPlayService auto-started");
+						} catch (Throwable t) {
+							Log.e("NuomiCast", "AirPlayService start failed", t);
+						}
+					}
 				}
 
 				@Override

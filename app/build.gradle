@@ -113,6 +113,14 @@ android {
         checkReleaseBuilds false
         abortOnError false
     }
+
+    // ★ AirPlay native 层（raopserver_android.so）
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
 }
 
 dependencies {
@@ -163,4 +171,8 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:3.12.11'
     // multidex —— 对齐 tvboxosc，targetSdk 28 + minSdk 19 必须
     implementation 'androidx.multidex:multidex:2.0.1'
+    // jmdns —— AirPlay _airplay._tcp mDNS 注册（让 YouTube/Netflix 里投屏按钮能发现我们）
+    implementation ('org.jmdns:jmdns:3.5.9') {
+        exclude group: 'org.slf4j', module: 'slf4j-api'  // 项目已有 slf4j-api-1.6.1.jar
+    }
 }

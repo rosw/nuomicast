@@ -29,6 +29,13 @@
             android:summaryOn="@string/player_on"
             android:title="@string/player" />
 
+        <CheckBoxPreference
+            android:enabled="true"
+            android:key="airplay_status"
+            android:summaryOff="@string/airplay_off"
+            android:summaryOn="@string/airplay_on"
+            android:title="@string/airplay" />
+
         <EditTextPreference
             android:defaultValue="@string/player_name_local"
             android:key="player_name"

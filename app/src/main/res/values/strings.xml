@@ -85,6 +85,15 @@
     <string name="player_name">player name</string>
     <string name="player_name_breif">you can find local media player name on other devices</string>
     <string name="player_name_local">Nuomi Cast Render</string>
+
+    <!-- AirPlay -->
+    <string name="airplay">AirPlay 接收</string>
+    <string name="airplay_on">启动 AirPlay 服务，iPhone/iPad/Mac 可以屏幕镜像或推送视频</string>
+    <string name="airplay_off">停止 AirPlay 服务</string>
+    <string name="airplay_pair_title">AirPlay 配对</string>
+    <string name="airplay_pair_msg">%s 想连接此设备\n请在 Apple 设备上输入以下配对码：</string>
+    <string name="airplay_pair_code_size">20sp</string>
+
     <string name="net_setting">network setting</string>
     <string name="net_setting_breif">set and manage wireless network access points</string>
     <string name="slideshow">slide</string>
