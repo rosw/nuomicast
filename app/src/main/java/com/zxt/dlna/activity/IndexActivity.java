@@ -22,8 +22,6 @@ public class IndexActivity extends TabActivity {
 
 	private static RadioButton mDeviceRb;
 
-	private static RadioButton mContentRb;
-
 	private static RadioButton mControlRb;
 
 	private static RadioButton mSettingsRb;
@@ -38,7 +36,6 @@ public class IndexActivity extends TabActivity {
 	private void findViews() {
 
 		mDeviceRb = (RadioButton) findViewById(R.id.main_tab_devices);
-		mContentRb = (RadioButton) findViewById(R.id.main_tab_content);
 		mControlRb = (RadioButton) findViewById(R.id.main_tab_control);
 		mSettingsRb = (RadioButton) findViewById(R.id.main_tab_settings);
 
@@ -50,11 +47,6 @@ public class IndexActivity extends TabActivity {
 		intent = new Intent().setClass(this, DevicesActivity.class);
 		spec = mTabHost.newTabSpec(getString(R.string.device))
 				.setIndicator(getString(R.string.device)).setContent(intent);
-		mTabHost.addTab(spec);
-
-		intent = new Intent().setClass(this, ContentActivity.class);
-		spec = mTabHost.newTabSpec(getString(R.string.content))
-				.setIndicator(getString(R.string.content)).setContent(intent);
 		mTabHost.addTab(spec);
 
 		intent = new Intent().setClass(this, ControlActivity.class);
@@ -74,13 +66,9 @@ public class IndexActivity extends TabActivity {
 
 			@Override
 			public void onCheckedChanged(RadioGroup group, int checkedId) {
-				// TODO Auto-generated method stub
 				switch (checkedId) {
 				case R.id.main_tab_devices:
 					mTabHost.setCurrentTabByTag(getString(R.string.device));
-					break;
-				case R.id.main_tab_content:
-					mTabHost.setCurrentTabByTag(getString(R.string.content));
 					break;
 				case R.id.main_tab_control:
 					mTabHost.setCurrentTabByTag(getString(R.string.control));
