@@ -63,12 +63,26 @@
         android:id="@+id/btn_rename"
         android:layout_width="240dp"
         android:layout_height="56dp"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="12dp"
         android:background="#3d3d5c"
         android:clickable="true"
         android:focusable="true"
         android:focusableInTouchMode="true"
         android:text="改名"
+        android:textColor="#ffffff"
+        android:textSize="18sp" />
+
+    <!-- 选择引擎按钮（显示当前引擎） -->
+    <Button
+        android:id="@+id/btn_engine"
+        android:layout_width="240dp"
+        android:layout_height="56dp"
+        android:layout_marginBottom="12dp"
+        android:background="#3d3d5c"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:text="引擎: 自动"
         android:textColor="#ffffff"
         android:textSize="18sp" />
 

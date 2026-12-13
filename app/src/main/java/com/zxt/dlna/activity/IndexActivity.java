@@ -19,6 +19,7 @@ import android.widget.Toast;
 
 import com.zxt.dlna.R;
 import com.zxt.dlna.application.BaseApplication;
+import com.zxt.dlna.player.PlayerEngineFactory;
 
 public class IndexActivity extends Activity {
 
@@ -37,7 +38,23 @@ public class IndexActivity extends Activity {
     private TextView mTvNetworkStatus;
     private TextView mTvServiceStatus;
     private Button mBtnRename;
+    private Button mBtnEngine;
     private Button mBtnLogs;
+
+    // 引擎选项（顺序就是 fallback 链）
+    private static final String[] ENGINE_LABELS = {
+            "自动选择（按协议）",
+            "ExoPlayer（HLS/DASH 首选）",
+            "IjkPlayer（全格式软解）",
+            "系统播放器（MediaPlayer 兜底）"
+    };
+    private static final String[] ENGINE_VALUES = {
+            "",                                             // 空 = 自动
+            PlayerEngineFactory.ENGINE_EXOPLAYER,
+            PlayerEngineFactory.ENGINE_IJKPLAYER,
+            PlayerEngineFactory.ENGINE_NATIVE
+    };
+    private int currentEngineIndex = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,16 +65,30 @@ public class IndexActivity extends Activity {
         mTvNetworkStatus = findViewById(R.id.tv_network_status);
         mTvServiceStatus = findViewById(R.id.tv_service_status);
         mBtnRename = findViewById(R.id.btn_rename);
+        mBtnEngine = findViewById(R.id.btn_engine);
         mBtnLogs = findViewById(R.id.btn_logs);
 
         mBtnRename.setOnClickListener(v -> showRenameDialog());
+        mBtnEngine.setOnClickListener(v -> showEngineDialog());
         mBtnLogs.setOnClickListener(v -> {
             Intent intent = new Intent(this, LogViewerActivity.class);
             startActivity(intent);
         });
 
+        // 读取上次保存的引擎偏好
+        String saved = PreferenceManager.getDefaultSharedPreferences(this)
+                .getString("player_engine_pref", "");
+        currentEngineIndex = findEngineIndex(saved);
+
         // 首次刷新
         refreshDisplay();
+    }
+
+    private static int findEngineIndex(String value) {
+        for (int i = 0; i < ENGINE_VALUES.length; i++) {
+            if (ENGINE_VALUES[i].equals(value)) return i;
+        }
+        return 0;
     }
 
     @Override
@@ -67,7 +98,7 @@ public class IndexActivity extends Activity {
     }
 
     /**
-     * 刷新投屏名称 / IP / 服务状态
+     * 刷新投屏名称 / IP / 服务状态 / 引擎按钮
      */
     private void refreshDisplay() {
         // 投屏名
@@ -92,9 +123,14 @@ public class IndexActivity extends Activity {
         } else {
             mTvServiceStatus.setText("○ 等待服务启动...");
             mTvServiceStatus.setTextColor(0xffccaa66);
-            // 延迟 2s 再刷一次（等待 Cling bindService）
             mHandler.sendEmptyMessageDelayed(MSG_REFRESH, 2000);
         }
+
+        // 引擎按钮文字
+        String engineLabel = currentEngineIndex == 0
+                ? "引擎: 自动"
+                : "引擎: " + ENGINE_LABELS[currentEngineIndex].split("（")[0].trim();
+        mBtnEngine.setText(engineLabel);
     }
 
     private static final int MSG_REFRESH = 1;
@@ -137,6 +173,32 @@ public class IndexActivity extends Activity {
 
                     Toast.makeText(this, "已修改为 \"" + newName + "\"", Toast.LENGTH_SHORT).show();
                     refreshDisplay();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 引擎选择对话框
+     * 说明：无论选哪个引擎，fallback 兜底链永远是 Exo → Ijk → Native
+     *      选了 ExoPlayer 失败会自动换 IjkPlayer，Ijk 也失败才换系统
+     */
+    private void showEngineDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("选择播放引擎")
+                .setSingleChoiceItems(ENGINE_LABELS, currentEngineIndex, (dialog, which) -> {
+                    currentEngineIndex = which;
+                    String value = ENGINE_VALUES[which];
+                    PreferenceManager.getDefaultSharedPreferences(this)
+                            .edit()
+                            .putString("player_engine_pref", value)
+                            .apply();
+                    Log.i(TAG, "引擎设置改为: " + (value.isEmpty() ? "自动" : value));
+                    refreshDisplay();
+                    Toast.makeText(this,
+                            which == 0 ? "已设为自动选择" : "已设为 " + ENGINE_LABELS[which].split("（")[0].trim(),
+                            Toast.LENGTH_SHORT).show();
+                    dialog.dismiss();
                 })
                 .setNegativeButton("取消", null)
                 .show();

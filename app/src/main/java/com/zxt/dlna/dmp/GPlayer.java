@@ -100,6 +100,15 @@ public class GPlayer extends Activity implements
     private int mBackCount;
     private long mLastBackTime;
 
+    // 引擎 fallback 链 —— 记住已经试过哪些，别死循环
+    private static final String[] ENGINE_FALLBACK_CHAIN = {
+            PlayerEngineFactory.ENGINE_EXOPLAYER,
+            PlayerEngineFactory.ENGINE_IJKPLAYER,
+            PlayerEngineFactory.ENGINE_NATIVE
+    };
+    private int mFallbackIndex = 0;   // 当前正在用的引擎在 CHAIN 里的位置
+    private boolean mFailing = false; // 防止递归 fallback
+
     public static void setMediaListener(MediaListener mediaListener) {
         mMediaListener = mediaListener;
     }
@@ -136,6 +145,8 @@ public class GPlayer extends Activity implements
         mPrefEngine = intent.getStringExtra("engine");
         if (!TextUtils.isEmpty(playURI)) {
             releaseEngine();
+            mFallbackIndex = 0;     // 新视频 → 重置 fallback 链
+            mFailing = false;
             startPlayback(playURI);
         }
         setTitle(intent);
@@ -426,12 +437,41 @@ public class GPlayer extends Activity implements
      * 核心入口：通过 PlayerEngineFactory 自动选择引擎并启动播放。
      * 必须在 surfaceCreated 后调用（也可以先调用，引擎会在 setDisplay 后生效）。
      */
+    /**
+     * 公开入口：开始播放（自动选引擎 + 重置 fallback 链）
+     */
     private void startPlayback(String uri) {
         this.playURI = uri;
-        Log.i(LOGTAG, "startPlayback: " + uri);
+        this.mFailing = false;
 
-        // 1. 创建引擎（自动选择）
-        mPlayerEngine = PlayerEngineFactory.create(this, uri, mPrefEngine);
+        // 决定初始引擎：
+        //   用户指定 mPrefEngine → 用它
+        //   否则 → 按 URI 协议选 PlayerEngineFactory.create
+        String initialEngine;
+        if (!TextUtils.isEmpty(mPrefEngine)) {
+            initialEngine = mPrefEngine;
+        } else {
+            // 用 Factory 选好引擎，再从它的 getType() 反推字符串
+            PlayerEngine temp = PlayerEngineFactory.create(this, uri, null);
+            initialEngine = temp.getType().name().toLowerCase();
+            // EngineType.EXOPLAYER → "exoplayer"，正好和 PlayerEngineFactory 常量一致
+        }
+
+        mFallbackIndex = indexOf(initialEngine);
+        Log.i(LOGTAG, "startPlayback: initialEngine=" + initialEngine + " uri=" + uri);
+        startPlaybackWithEngine(initialEngine);
+    }
+
+    /**
+     * 内部方法：用指定引擎启动（fallback 链会调这个）
+     */
+    private void startPlaybackWithEngine(String engineName) {
+        if (TextUtils.isEmpty(playURI)) return;
+
+        // 1. 创建引擎
+        mPlayerEngine = PlayerEngineFactory.create(this, playURI, engineName);
+        mFallbackIndex = indexOf(engineName);
+        Log.i(LOGTAG, "Using engine: " + mPlayerEngine.getType() + " (fallbackIndex=" + mFallbackIndex + ")");
 
         // 2. 绑定回调
         mPlayerEngine.setPlayerCallback(new PlayerEngine.PlayerCallback() {
@@ -440,8 +480,6 @@ public class GPlayer extends Activity implements
                 Log.d(LOGTAG, "engine onPrepared — auto start playback");
                 readyToPlay = true;
 
-                // ★ 关键：prepare 完必须自动 start()，否则播放器处于已就绪但未启动状态
-                // 有些投屏 App 只发 SetAVTransportURI 不发 Play SOAP，这里兜底自动开始播
                 if (mPlayerEngine != null) {
                     try {
                         mPlayerEngine.start();
@@ -461,15 +499,33 @@ public class GPlayer extends Activity implements
             public void onCompletion() {
                 Log.d(LOGTAG, "engine onCompletion");
                 mHandler.sendEmptyMessage(MSG_COMPLETION);
-                if (mMediaListener != null) {
-                    mMediaListener.endOfMedia();
-                }
+                if (mMediaListener != null) mMediaListener.endOfMedia();
                 exit();
             }
 
             @Override
             public void onError(String message) {
-                Log.e(LOGTAG, "engine onError: " + message);
+                Log.e(LOGTAG, "engine onError (engine=" + engineName + ", fallbackIndex=" + mFallbackIndex + "): " + message);
+
+                // ★ 引擎 fallback —— 失败后换下一个引擎重试
+                if (!mFailing && mFallbackIndex < ENGINE_FALLBACK_CHAIN.length - 1) {
+                    mFailing = true;
+                    releaseEngine();
+                    mFallbackIndex++;
+                    String nextEngine = ENGINE_FALLBACK_CHAIN[mFallbackIndex];
+                    Log.i(LOGTAG, ">>> Fallback to engine: " + nextEngine + " (" + engineDisplayName(nextEngine) + ")");
+                    Toast.makeText(GPlayer.this,
+                            "播放失败，切换到 " + engineDisplayName(nextEngine) + " 重试...",
+                            Toast.LENGTH_LONG).show();
+                    mHandler.postDelayed(() -> {
+                        mFailing = false;
+                        startPlaybackWithEngine(nextEngine);
+                    }, 500);
+                    return;
+                }
+
+                // 所有引擎都试过了还失败 → 真正报错
+                mFailing = false;
                 Message msg = Message.obtain();
                 msg.what = MSG_ERROR;
                 msg.obj = message;
@@ -495,8 +551,26 @@ public class GPlayer extends Activity implements
         }
 
         // 4. 设置数据源 + 异步准备
-        mPlayerEngine.setDataSource(uri);
+        mPlayerEngine.setDataSource(playURI);
         mPlayerEngine.prepareAsync();
+    }
+
+    /** 引擎名称 → 中文名（给 Toast 显示） */
+    private static String engineDisplayName(String name) {
+        switch (name) {
+            case PlayerEngineFactory.ENGINE_EXOPLAYER: return "ExoPlayer";
+            case PlayerEngineFactory.ENGINE_IJKPLAYER: return "IjkPlayer";
+            case PlayerEngineFactory.ENGINE_NATIVE: return "系统播放器";
+            default: return name;
+        }
+    }
+
+    /** 引擎名称 → 在 fallback 链中的位置 */
+    private static int indexOf(String engineName) {
+        for (int i = 0; i < ENGINE_FALLBACK_CHAIN.length; i++) {
+            if (ENGINE_FALLBACK_CHAIN[i].equals(engineName)) return i;
+        }
+        return 0; // 不在链里 → 从第一个开始
     }
 
     /** 视频尺寸适配（来自原代码） */
