@@ -253,6 +253,15 @@ public class ExoPlayerEngine implements PlayerEngine {
                     mVideoFrameRendered = true;
                     mMainHandler.removeCallbacks(mBlackScreenCheck);
                 }
+
+                @Override
+                public void onIsPlayingChanged(boolean isPlaying) {
+                    // ★ 引擎异步状态回调 —— 上层 GPlayer 刷新播放/暂停按钮图标
+                    Log.d(TAG, "onIsPlayingChanged: " + isPlaying);
+                    if (mCallback != null) {
+                        mCallback.onPlaybackStateChanged(isPlaying);
+                    }
+                }
             });
 
             // 5. ★ 构建 MediaSource —— 用 ExoMediaSourceHelper (带 HLS 容错链)

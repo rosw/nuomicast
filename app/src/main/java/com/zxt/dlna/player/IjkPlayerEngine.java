@@ -1,6 +1,8 @@
 package com.zxt.dlna.player;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.util.Log;
@@ -188,6 +190,10 @@ public class IjkPlayerEngine implements PlayerEngine {
     public void start() {
         if (mPlayer != null) {
             mPlayer.start();
+            // ★ IjkPlayer.isPlaying() 状态更新有延迟 —— post delayed 通知上层刷新按钮
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (mCallback != null) mCallback.onPlaybackStateChanged(isPlaying());
+            }, 100);
         }
     }
 
@@ -195,6 +201,7 @@ public class IjkPlayerEngine implements PlayerEngine {
     public void pause() {
         if (mPlayer != null) {
             mPlayer.pause();
+            if (mCallback != null) mCallback.onPlaybackStateChanged(false);
         }
     }
 

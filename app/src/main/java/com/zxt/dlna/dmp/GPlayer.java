@@ -553,6 +553,13 @@ public class GPlayer extends Activity implements
             }
 
             @Override
+            public void onPlaybackStateChanged(boolean isPlaying) {
+                // ★ 引擎异步状态变化 —— 立刻刷新播放/暂停按钮图标
+                Log.d(LOGTAG, "engine onPlaybackStateChanged: " + isPlaying);
+                mHandler.post(() -> updatePausePlay());
+            }
+
+            @Override
             public void onError(String message) {
                 Log.e(LOGTAG, "engine onError (engine=" + engineName + ", fallbackIndex=" + mFallbackIndex + "): " + message);
 

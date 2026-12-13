@@ -2,6 +2,8 @@ package com.zxt.dlna.player;
 
 import android.content.Context;
 import android.media.MediaPlayer;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.SurfaceHolder;
 import android.util.Log;
 
@@ -146,6 +148,10 @@ public class NativePlayerEngine implements PlayerEngine {
     public void start() {
         if (mPlayer != null) {
             mPlayer.start();
+            // ★ MediaPlayer.isPlaying() 状态更新有延迟 —— post delayed 通知上层
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (mCallback != null) mCallback.onPlaybackStateChanged(isPlaying());
+            }, 100);
         }
     }
 
@@ -153,6 +159,7 @@ public class NativePlayerEngine implements PlayerEngine {
     public void pause() {
         if (mPlayer != null) {
             mPlayer.pause();
+            if (mCallback != null) mCallback.onPlaybackStateChanged(false);
         }
     }
 

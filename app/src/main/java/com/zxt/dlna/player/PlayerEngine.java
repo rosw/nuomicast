@@ -22,6 +22,8 @@ public interface PlayerEngine {
         void onError(String message);
         void onInfo(int what, int extra);
         void onVideoSizeChanged(int width, int height);
+        /** 播放/暂停状态变化 —— 引擎异步通知上层刷新 UI 按钮 */
+        void onPlaybackStateChanged(boolean isPlaying);
     }
 
     /** 返回引擎类型标识 */
