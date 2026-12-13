@@ -10,19 +10,11 @@
     android:focusableInTouchMode="true"
     android:descendantFocusability="afterDescendants" >
 
-    <!-- 投屏图标 -->
-    <ImageView
-        android:layout_width="80dp"
-        android:layout_height="80dp"
-        android:layout_marginTop="60dp"
-        android:contentDescription="@null"
-        android:src="@drawable/icon_voc_up_selector" />
-
     <!-- 应用标题 -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="80dp"
         android:text="@string/appName"
         android:textColor="#ffffff"
         android:textSize="28sp"
