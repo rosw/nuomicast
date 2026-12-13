@@ -217,43 +217,47 @@ public class AirPlayHttpServer {
         mRaopServiceInfo = null;
     }
 
-    // ============ TXT 记录构建 ============
+    // ============ TXT 记录构建（严格对齐原生 dnssd.c 的标准字段！） ============
 
-    /** _airplay._tcp TXT 字段（和原生 dnssd.c 对齐） */
+    /** _airplay._tcp TXT —— 对齐原生 dnssd.c */
     private java.util.Map<String, String> buildAirplayTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
-        txt.put("deviceid",  NetUtils.bytesToHex(getDeviceId()).replace(":", "").toLowerCase());
-        txt.put("features",  Integer.toHexString(FEATURES));
+        txt.put("deviceid",  NetUtils.bytesToHex(getDeviceId()).replace(":", "").toUpperCase());
+        // ★ 必须和原生层一致 —— iOS 靠这个判断支持 AirPlay 2 / 屏幕镜像
+        txt.put("features",  "0x5A7FFFF7,0x1E");
         txt.put("srcvers",   "1.0.0");
-        txt.put("model",     android.os.Build.MODEL);
+        txt.put("model",     "AppleTV2,1");   // ★ iOS 认这个型号
         txt.put("pw",        "false");
-        txt.put("pk",        "");
+        txt.put("pk",        "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
+        txt.put("pi",        "2e388006-13ba-4041-9a67-25dd4a43d536");  // ★ iOS 要这个 pairing id
         txt.put("rhd",       "1");
         return txt;
     }
 
-    /** _raop._tcp TXT 字段（严格对齐原生 dnssd.c 的标准字段） */
+    /** _raop._tcp TXT —— 严格对齐原生 dnssd.c 的完整字段 */
     private java.util.Map<String, String> buildRaopTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
-        txt.put("ch",     "2");           // Audio channels
-        txt.put("cn",     "0,1,2,3");     // Audio codecs
-        txt.put("da",     "true");        // Decryption
-        txt.put("et",     "0");           // Encryption types
-        txt.put("vv",     "2");           // AirPlay version
-        txt.put("ft",     "0x5A000022");  // Features bitfield (screen mirroring + audio)
-        txt.put("am",     android.os.Build.MODEL);  // Model
-        txt.put("md",     "0,1,2");       // Metadata types
-        txt.put("rhd",    "1");           // Remote control
-        txt.put("pw",     "false");       // Password
-        txt.put("sr",     "44100");       // Sample rate
-        txt.put("ss",     "16");          // Sample size
-        txt.put("sv",     "true");        // Sender version
-        txt.put("tp",     "UDP");         // Transport
-        txt.put("txtvers","1");           // TXT record version
-        txt.put("sf",     "0x4");         // Status flags
-        txt.put("vs",     "65537");       // Protocol version
-        txt.put("vn",     "65537");       // Protocol name version
-        txt.put("pk",     "");            // Pairing
+        txt.put("ch",     "2");
+        txt.put("cn",     "0,1,2,3");
+        txt.put("da",     "true");
+        txt.put("et",     "0");
+        txt.put("vv",     "2");
+        // ★ 必须和原生层完全一致 —— 0x5A7FFFF7 是 AirPlay 2 full features（含屏幕镜像）
+        txt.put("ft",     "0x5A7FFFF7,0x1E");
+        txt.put("am",     "AppleTV2,1");   // ★ iOS 识别 Apple TV 型号
+        txt.put("md",     "0,1,2");
+        txt.put("rhd",    "1");
+        txt.put("pw",     "false");
+        txt.put("sr",     "44100");
+        txt.put("ss",     "16");
+        txt.put("sv",     "true");
+        txt.put("tp",     "UDP");
+        txt.put("txtvers","1");
+        txt.put("sf",     "0x4");
+        txt.put("vs",     "65537");
+        txt.put("vn",     "65537");
+        txt.put("pk",     "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
+        txt.put("pi",     "2e388006-13ba-4041-9a67-25dd4a43d536");
         return txt;
     }
 }

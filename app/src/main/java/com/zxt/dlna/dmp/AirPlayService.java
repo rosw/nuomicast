@@ -64,13 +64,12 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         super.onCreate();
         mInstance = this;
         startForegroundNotification();
-        // ★ 先起 native RAOP 层 —— 拿到端口（mDNS 注册现在交给 Java 层 jmdns）
+        // ★ 先起 native RAOP 层 —— 拿到端口（mDNS 注册交给 onStartCommand 统一处理）
         startNativeRaop();
         // ★ 再起 AirPlay Video HTTP Server —— Jetty 自动分配端口
         startAirPlayVideoHttp();
-        // ★ 两个都起来后，用 jmdns 统一注册 _raop._tcp + _airplay._tcp
-        //   jmdns 纯 Java UDP 组播，不依赖 Android /dev/socket/mdnsd
-        registerAllMdns();
+        // ★ 不在这里 registerAllMdns() —— onCreate 和 onStartCommand 会被同一个 Intent 连调
+        //   注册统一在 onStartCommand(ACTION_START) 里做，保证只注册一次
         Log.i(TAG, "AirPlayService created");
     }
 
@@ -92,6 +91,10 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
             if (mHttpServer == null || !mHttpServer.isRunning()) {
                 startAirPlayVideoHttp();
             }
+            // ★ 只在 onCreate 没注册过 mDNS 时再注册（防止重复）
+            boolean mdnsAlready = (mHttpServer != null && mHttpServer.isRunning());
+            // 简化：不判断了——直接先注销再注册，相当于 refresh
+            if (mHttpServer != null) mHttpServer.unregisterAllMdns();
             registerAllMdns();
             startForegroundNotification();  // 确保前台通知还在
         } else if (ACTION_STOP.equals(action)) {
