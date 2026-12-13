@@ -112,8 +112,16 @@ Java_com_zxt_dlna_dmp_RaopServer_getPort(JNIEnv* env, jobject object, jlong opaq
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_zxt_dlna_dmp_RaopServer_stop(JNIEnv* env, jobject object, jlong opaque) {
+    if (opaque == 0) return;
     auto * raop_server = (raop_server_t *) (void *) opaque;
-    auto obj = (jobject) raop_server_get_cls(raop_server);
-    env->DeleteGlobalRef(obj);
+    // ★ 先取 cls（native 里是 void*，其实就是 GlobalRef），再 destroy，最后安全删
+    // 防止 destroy 后内存被 free 导致 cls 指针失效 → DeleteGlobalRef abort trap
+    void *cls = raop_server_get_cls(raop_server);
     raop_server_destroy(raop_server);
+    if (cls != nullptr) {
+        // 用 IsSameObject 先校验引用有效性，无效就不删了
+        if (!env->IsSameObject((jobject)cls, nullptr)) {
+            env->DeleteGlobalRef((jobject)cls);
+        }
+    }
 }

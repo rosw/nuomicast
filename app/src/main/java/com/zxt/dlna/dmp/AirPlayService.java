@@ -81,9 +81,23 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         Log.i(TAG, "onStartCommand action=" + action);
 
         if (ACTION_START.equals(action)) {
-            // onCreate 里已经启动了，这里什么也不做
+            // ★ 用户重新开启 AirPlay —— 复用已有的 native RAOP（不重起）
+            // 只需要起 Jetty + 重注册 mDNS（如果上次 stop 了的话）
+            boolean needStartRaop = (mRaopServer == null || !mRaopServer.isStarted());
+            if (needStartRaop) {
+                startNativeRaop();
+            } else {
+                Log.i(TAG, "Reusing existing native RaopServer, skip native start");
+            }
+            if (mHttpServer == null || !mHttpServer.isRunning()) {
+                startAirPlayVideoHttp();
+            }
+            registerAllMdns();
+            startForegroundNotification();  // 确保前台通知还在
         } else if (ACTION_STOP.equals(action)) {
-            stopAirPlay();
+            // ★ 用户关闭 AirPlay —— 只停 mDNS 和 Jetty，**不停 native RAOP**
+            // 让 native RAOP 留在后台（保持 RTSP 端口监听），只是不再广播 _raop._tcp
+            stopAirPlayUserClose();
         }
         return START_STICKY;
     }
@@ -91,8 +105,9 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     @Override
     public void onDestroy() {
         Log.i(TAG, "AirPlayService destroyed");
+        // ★ Service 真被销毁了 → 这次才真 destroy native RAOP
         stopAirPlayVideoHttp();
-        stopNativeRaop();
+        stopNativeRaop();  // try-catch 包了，abort trap 不会崩整个应用
         if (mInstance == this) mInstance = null;
         super.onDestroy();
     }
@@ -120,8 +135,14 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     }
 
     private void stopNativeRaop() {
-        if (mRaopServer != null) {
+        if (mRaopServer == null) return;
+        try {
             mRaopServer.stopServer();
+        } catch (Throwable t) {
+            // ★ YUNOS 等定制 ROM 在 DeleteGlobalRef 等 JNI 操作可能 abort trap
+            // 兜底：Java 层对象置 null，让 GC 接管后续 native 资源（虽然可能内存泄漏但不会崩）
+            Log.w(TAG, "stopNativeRaop JNI abort trap averted — native RAOP may leak but app stays alive", t);
+        } finally {
             mRaopServer = null;
         }
     }
@@ -263,10 +284,27 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     @Override
     public void onReverse() { /* 我们不处理反向事件推送 */ }
 
-    // ============ 私有 ============
+    // ============ 用户开关（只停广播/HTTP，不停 native RAOP 监听） ============
+
+    private void stopAirPlayUserClose() {
+        Log.i(TAG, "stopAirPlayUserClose — 停 mDNS + Jetty，native RAOP 保留在后台");
+        try {
+            if (mHttpServer != null) {
+                mHttpServer.unregisterAllMdns();   // 先注销 mDNS
+                mHttpServer.stop();                // 再停 Jetty
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "stopAirPlayUserClose error", t);
+        }
+        stopForeground(true);
+        // ★ 不停 native RAOP — 让它留在后台等下次用户开启
+    }
+
+    // ============ 应用真退出（Service.onDestroy 才调） ============
 
     private void stopAirPlay() {
         stopAirPlayVideoHttp();
+        stopNativeRaop();
         stopForeground(true);
         stopSelf();
     }
