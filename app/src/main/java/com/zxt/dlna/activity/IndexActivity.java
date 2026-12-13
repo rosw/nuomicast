@@ -1,6 +1,5 @@
 package com.zxt.dlna.activity;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,18 +9,18 @@ import android.os.Message;
 import android.preference.PreferenceManager;
 import android.text.InputType;
 import android.util.Log;
-import android.view.KeyEvent;
-import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AppCompatActivity;
+
 import com.zxt.dlna.R;
 import com.zxt.dlna.application.BaseApplication;
 import com.zxt.dlna.player.PlayerEngineFactory;
 
-public class IndexActivity extends Activity {
+public class IndexActivity extends AppCompatActivity {
 
     // ========== 兼容旧 Activity 引用 —— 现在不走 Tab 了，这些是空操作 ==========
     @Deprecated
@@ -83,7 +82,7 @@ public class IndexActivity extends Activity {
         // 首次刷新
         refreshDisplay();
 
-        // ★ 关键：给第一个按钮初始焦点 —— 遥控器进来直接看到按钮高亮
+        // 给第一个按钮初始焦点 —— 遥控器进来直接看到高亮
         mBtnRename.requestFocus();
     }
 
@@ -183,8 +182,6 @@ public class IndexActivity extends Activity {
 
     /**
      * 引擎选择对话框
-     * 说明：无论选哪个引擎，fallback 兜底链永远是 Exo → Ijk → Native
-     *      选了 ExoPlayer 失败会自动换 IjkPlayer，Ijk 也失败才换系统
      */
     private void showEngineDialog() {
         new AlertDialog.Builder(this)
@@ -205,23 +202,5 @@ public class IndexActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
-    }
-
-    // ========== 遥控器焦点链 ==========
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            View currentFocus = getCurrentFocus();
-            if (currentFocus != null) {
-                int keyCode = event.getKeyCode();
-                // Enter / 中间键触发点击
-                if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-                    currentFocus.performClick();
-                    return true;
-                }
-            }
-        }
-        return super.dispatchKeyEvent(event);
     }
 }

@@ -36,7 +36,7 @@
         <activity
             android:name="com.zxt.dlna.activity.IndexActivity"
             android:launchMode="singleTop"
-            android:theme="@android:style/Theme.Light.NoTitleBar" >
+            android:theme="@style/Theme.Design" >
         </activity>
         <activity
             android:name="com.zxt.dlna.activity.DevicesActivity"
