@@ -1,18 +1,21 @@
 package com.zxt.dlna.dmp;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.media.AudioManager;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
+import android.os.PowerManager;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Display;
@@ -22,6 +25,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.View.OnClickListener;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -79,6 +83,8 @@ public class GPlayer extends Activity implements
     int videoHeight = 0;
     boolean readyToPlay = false;
     boolean mSurfaceReady = false;
+    /** Surface 销毁导致的暂停标志 —— 区别于用户主动暂停 */
+    boolean mPausedBySurfaceDestroy = false;
     String playURI;
     private String mPrefEngine;   // 可选：用户指定引擎
 
@@ -103,6 +109,11 @@ public class GPlayer extends Activity implements
     private int mBackCount;
     private long mLastBackTime;
 
+    // ========== 屏幕常亮 & 唤醒 ==========
+    private PowerManager.WakeLock mScreenWakeLock;
+    private PowerManager mPowerManager;
+    private KeyguardManager mKeyguardManager;
+
     // 引擎 fallback 链 —— 记住已经试过哪些，别死循环
     private static final String[] ENGINE_FALLBACK_CHAIN = {
             PlayerEngineFactory.ENGINE_EXOPLAYER,
@@ -124,6 +135,8 @@ public class GPlayer extends Activity implements
         setContentView(R.layout.gplayer);
 
         mAudioManager = (AudioManager) getSystemService(Service.AUDIO_SERVICE);
+        mPowerManager = (PowerManager) getSystemService(Service.POWER_SERVICE);
+        mKeyguardManager = (KeyguardManager) getSystemService(Service.KEYGUARD_SERVICE);
 
         surfaceView = (SurfaceView) findViewById(R.id.gplayer_surfaceview);
         surfaceHolder = surfaceView.getHolder();
@@ -140,12 +153,16 @@ public class GPlayer extends Activity implements
         currentDisplay = getWindowManager().getDefaultDisplay();
 
         registerBroadcast();
+
+        // ★ 屏幕常亮 + 强制唤醒 —— 投屏期间绝不允许 TV 自动休眠
+        keepScreenOnAndWakeUp();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         playURI = intent.getStringExtra("playURI");
         mPrefEngine = intent.getStringExtra("engine");
+        mPausedBySurfaceDestroy = false;  // 新视频 → 清掉 Surface 暂停标志
         if (!TextUtils.isEmpty(playURI)) {
             releaseEngine();
             mFallbackIndex = 0;     // 新视频 → 重置 fallback 链
@@ -157,12 +174,28 @@ public class GPlayer extends Activity implements
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // ★ 兜底：Activity 从后台回来，如果 Surface 没被销毁（surfaceCreated 不会触发），
+        //    就在这里恢复播放。比如分屏/小窗/电视待机没真正销毁 Surface 的场景。
+        if (mPausedBySurfaceDestroy && mSurfaceReady && mPlayerEngine != null) {
+            mPausedBySurfaceDestroy = false;
+            mPlayerEngine.start();
+            if (mMediaListener != null) mMediaListener.start();
+            Log.i(LOGTAG, "onResume: auto-resume playback");
+            mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 200);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
     }
 
     @Override
     protected void onStop() {
+        // ★ 标记：Activity 进入后台 —— 让 surfaceCreated 回来时知道需要恢复
+        mPausedBySurfaceDestroy = true;
         if (mPlayerEngine != null && mPlayerEngine.isPlaying()) {
             mPlayerEngine.pause();
         }
@@ -171,6 +204,7 @@ public class GPlayer extends Activity implements
 
     @Override
     protected void onDestroy() {
+        releaseScreenWakeLock();
         releaseEngine();
         mMediaListener = null;
         unregisterBroadcast();
@@ -268,8 +302,78 @@ public class GPlayer extends Activity implements
     // ============ 退出 ============
 
     private void exit() {
+        releaseScreenWakeLock();
         releaseEngine();
         finish();
+    }
+
+    // ============ 屏幕常亮 & 强制唤醒 ============
+
+    /**
+     * ★ 投屏期间必须阻止 TV 自动进入待机/黑屏。
+     * 三层防线：
+     *   1) FLAG_KEEP_SCREEN_ON —— Window 级别的屏幕常亮（所有 Android 都有效）
+     *   2) SCREEN_BRIGHT_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP —— 硬件级别常亮，且 TV 已在待机时强制点亮
+     *   3) ON_AFTER_RELEASE —— 释放后保持亮一会
+     *
+     *   再配合 KeyguardManager.requestDismissKeyguard() 尝试解除锁屏。
+     */
+    private void keepScreenOnAndWakeUp() {
+        try {
+            // 1. Window FLAG —— Activity 级别常亮（优先级低，电视 ROM 可能忽略）
+            getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                            | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            );
+            Log.i(LOGTAG, "Window flags set: KEEP_SCREEN_ON | SHOW_WHEN_LOCKED");
+
+            // API 27+ 额外加 TURN_SCREEN_ON（强制点亮）
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                Log.i(LOGTAG, "Window flag TURN_SCREEN_ON added (API 27+)");
+            }
+
+            // 2. WakeLock —— 硬件级别锁（电视 ROM 必须要这个，否则几分钟后还是会黑屏）
+            if (mPowerManager != null) {
+                int flags = PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP     // ★ 真在待机时强制点亮
+                        | PowerManager.ON_AFTER_RELEASE;         // 释放后保持亮一会
+                mScreenWakeLock = mPowerManager.newWakeLock(flags, "DroidDLNA:CastPlay");
+                mScreenWakeLock.setReferenceCounted(false);  // 手动管理，不用嵌套 acquire/release
+                mScreenWakeLock.acquire();                   // 不传 timeout，我们自己控制
+                Log.i(LOGTAG, "WakeLock acquired: SCREEN_BRIGHT | CAUSES_WAKEUP | ON_AFTER_RELEASE");
+            }
+
+            // 3. 尝试解除锁屏（如果有）
+            if (mKeyguardManager != null
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && mKeyguardManager.isKeyguardLocked()) {
+                mKeyguardManager.requestDismissKeyguard(this, null);
+                Log.i(LOGTAG, "Keyguard dismiss requested");
+            }
+
+        } catch (Throwable t) {
+            Log.w(LOGTAG, "keepScreenOnAndWakeUp failed (ignored)", t);
+            // 电视 ROM 上某些 API 可能不存在或抛异常，别让它影响播放
+        }
+    }
+
+    /** 释放屏幕常亮 —— 退出投屏时调用 */
+    private void releaseScreenWakeLock() {
+        try {
+            getWindow().clearFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                            | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                            | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            );
+            if (mScreenWakeLock != null && mScreenWakeLock.isHeld()) {
+                mScreenWakeLock.release();
+                Log.i(LOGTAG, "WakeLock released");
+            }
+            mScreenWakeLock = null;
+        } catch (Throwable t) {
+            Log.w(LOGTAG, "releaseScreenWakeLock failed", t);
+        }
     }
 
     // ============ 按键 / 点击 ============
@@ -487,6 +591,14 @@ public class GPlayer extends Activity implements
         } else if (mPlayerEngine != null) {
             // 引擎已存在，重新绑定 Surface
             mPlayerEngine.setDisplay(holder);
+            // ★ 如果之前是因为 Surface 销毁而暂停的（比如电视待机广告覆盖），自动恢复播放
+            if (mPausedBySurfaceDestroy) {
+                mPausedBySurfaceDestroy = false;
+                mPlayerEngine.start();
+                if (mMediaListener != null) mMediaListener.start();
+                Log.i(LOGTAG, "Surface recreated, auto-resume playback");
+                mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 200);
+            }
         }
     }
 
@@ -499,6 +611,14 @@ public class GPlayer extends Activity implements
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.v(LOGTAG, "surfaceDestroyed");
         mSurfaceReady = false;
+        // ★ Surface 丢失时暂停播放 —— 避免"只有声音没有画面"
+        //    典型场景：电视进入待机/屏保/广告界面覆盖了 GPlayer 的 SurfaceView
+        if (mPlayerEngine != null && mPlayerEngine.isPlaying()) {
+            mPausedBySurfaceDestroy = true;
+            mPlayerEngine.pause();
+            if (mMediaListener != null) mMediaListener.pause();
+            Log.i(LOGTAG, "Surface destroyed, paused playback (will auto-resume on surfaceCreated)");
+        }
     }
 
     // ============ 启动播放（工厂模式核心） ============
