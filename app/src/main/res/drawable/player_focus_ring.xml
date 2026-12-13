@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 按钮焦点高亮 selector：focused 时金色圆形 3dp 描边，默认透明 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="oval">
+            <solid android:color="#44ffd700" />
+            <stroke android:width="3dp" android:color="#ffd700" />
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <solid android:color="#88ff9933" />
+            <stroke android:width="3dp" android:color="#ff9933" />
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#00000000" />
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+</selector>

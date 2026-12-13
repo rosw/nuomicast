@@ -7,6 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
@@ -207,12 +210,16 @@ public class GPlayer extends Activity implements
         mRightButton = (Button) findViewById(R.id.topBar_list_switch);
         mLeftButton.setOnClickListener(this);
         mRightButton.setOnClickListener(this);
+        // ★ 返回按钮也叠金色焦点 ring
+        mLeftButton.setBackground(wrapWithFocusRing(mLeftButton.getBackground()));
 
         mTextViewTime = (TextView) findViewById(R.id.current_time);
         mTextViewLength = (TextView) findViewById(R.id.totle_time);
         mPauseButton = (ImageButton) findViewById(R.id.play);
         mPauseButton.setOnClickListener(this);
         mLayoutBottom = (LinearLayout) findViewById(R.id.layout_control);
+        // ★ 播放/暂停按钮叠金色焦点 ring（updatePausePlay 里也会重新构造）
+        mPauseButton.setBackground(wrapWithFocusRing(mPauseButton.getBackground()));
 
         mSeekBarProgress = (SeekBar) findViewById(R.id.seekBar_progress);
         mSeekBarProgress.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
@@ -437,7 +444,21 @@ public class GPlayer extends Activity implements
     private void updatePausePlay() {
         if (mPlayerEngine == null || mPauseButton == null) return;
         int resource = mPlayerEngine.isPlaying() ? R.drawable.button_pause : R.drawable.button_play;
-        mPauseButton.setBackgroundResource(resource);
+        Drawable icon = getResources().getDrawable(resource);
+        // ★ 每次换图标都重新叠焦点 ring
+        mPauseButton.setBackground(wrapWithFocusRing(icon));
+    }
+
+    /**
+     * ★ 给按钮的原始图标叠一层金色焦点 ring（有状态的 selector）
+     * LayerDrawable 两层：[0]=player_focus_ring（响应 View 的 focused/pressed 状态）
+     *                     [1]=原始图标（button_pause / player_bt_phone_back 等）
+     * View 状态自动传播到 LayerDrawable → 子 Drawable 各自响应自己的状态
+     */
+    private LayerDrawable wrapWithFocusRing(Drawable original) {
+        Drawable ring = getResources().getDrawable(R.drawable.player_focus_ring);
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{ring.mutate(), original.mutate()});
+        return ld;
     }
 
     private void doPauseResume() {

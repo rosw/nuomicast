@@ -94,7 +94,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="40.0dip">
 
-            <!-- ★ 播放/暂停按钮 —— LEFT 到进度条 -->
+            <!-- ★ 播放/暂停按钮 —— 焦点高亮在 GPlayer 里用 LayerDrawable 叠加 -->
             <ImageButton
                 android:id="@+id/play"
                 android:layout_width="wrap_content"
@@ -104,9 +104,9 @@
                 android:layout_marginLeft="20.0dip"
                 android:background="@drawable/button_pause"
                 android:contentDescription="@null"
+                android:clickable="true"
                 android:focusable="true"
                 android:focusableInTouchMode="true"
-                android:clickable="true"
                 android:nextFocusUp="@id/seekBar_progress" />
 
             <TextView
