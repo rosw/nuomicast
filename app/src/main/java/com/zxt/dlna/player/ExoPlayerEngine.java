@@ -78,44 +78,40 @@ public class ExoPlayerEngine implements PlayerEngine {
 
     /**
      * ★ 运行时检查 ffmpeg 扩展是否真的能被加载：
-     *   1. 反射检查 DefaultRenderersFactory 里能否找到 FfmpegVideoRenderer / FfmpegAudioRenderer
-     *   2. 尝试 System.loadLibrary("ffmpegJNI") —— 如果 native .so 打进去了就会成功
-     *   结果写 SimpleLogger + Log.e，方便下次排查。
+     *   注意：Jellyfin fork 的 ffmpeg 扩展只做音频软解（FfmpegAudioDecoder），
+     *        视频硬解失败 → 引擎 fallback 到 IjkPlayer（全软解）。
+     *        Google 原版 ffmpeg 扩展才有 FfmpegVideoDecoder。
      */
     private void logFfmpegStatus() {
         StringBuilder sb = new StringBuilder();
         sb.append("┌─── ffmpeg 扩展加载检查 ───");
 
-        // 1. 类是否存在
-        boolean videoCls = false, audioCls = false;
-        try {
-            Class.forName("org.google.android.exoplayer2.ext.ffmpeg.FfmpegVideoDecoder");
-            videoCls = true;
-        } catch (ClassNotFoundException ignored) {}
-        try {
-            Class.forName("org.google.android.exoplayer2.ext.ffmpeg.FfmpegAudioDecoder");
-            audioCls = true;
-        } catch (ClassNotFoundException ignored) {}
-        // Jellyfin 的 fork 可能是不同包名
-        if (!videoCls) {
+        // 检测类（两个包名都试）
+        String[] candidates = {
+                "com.google.android.exoplayer2.ext.ffmpeg.FfmpegAudioDecoder",
+                "com.google.android.exoplayer2.ext.ffmpeg.FfmpegAudioRenderer",
+        };
+        for (String cls : candidates) {
+            boolean found = false;
             try {
-                Class.forName("com.google.android.exoplayer2.ext.ffmpeg.FfmpegVideoDecoder");
-                videoCls = true;
+                Class.forName(cls);
+                found = true;
             } catch (ClassNotFoundException ignored) {}
+            sb.append("\n│ ").append(cls.substring(cls.lastIndexOf('.') + 1))
+                    .append(": ").append(found ? "✅ 找到" : "❌ 未找到");
         }
-        sb.append("\n│ FfmpegVideoDecoder class: ").append(videoCls ? "✅ 找到" : "❌ 未找到");
-        sb.append("\n│ FfmpegAudioDecoder class: ").append(audioCls ? "✅ 找到" : "❌ 未找到");
 
-        // 2. native .so 是否存在且能 load
+        // native .so
         try {
             System.loadLibrary("ffmpegJNI");
-            sb.append("\n│ libffmpegJNI.so:          ✅ 加载成功");
+            sb.append("\n│ libffmpegJNI.so:    ✅ 加载成功");
         } catch (UnsatisfiedLinkError e) {
-            sb.append("\n│ libffmpegJNI.so:          ❌ ").append(e.getMessage());
+            sb.append("\n│ libffmpegJNI.so:    ❌ ").append(e.getMessage());
         } catch (Throwable t) {
-            sb.append("\n│ libffmpegJNI.so:          ❌ ").append(t.getMessage());
+            sb.append("\n│ libffmpegJNI.so:    ❌ ").append(t.getMessage());
         }
 
+        sb.append("\n│ 说明：Jellyfin fork 仅音频软解，视频硬解失败 → fallback 到 IjkPlayer");
         sb.append("\n└──────────────────────────");
         Log.i(TAG, sb.toString());
         SimpleLogger.get(mContext).i(TAG, sb.toString());
