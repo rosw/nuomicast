@@ -36,15 +36,17 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
 
     private static final String TAG = "AirPlayService";
 
-    public static final String ACTION_AIRPLAY      = "com.zxt.dlna.dmp.AIRPLAY_MIRRORING";
+    public static final String ACTION_AIRPLAY       = "com.zxt.dlna.dmp.AIRPLAY_MIRRORING";
     public static final String ACTION_AIRPLAY_VIDEO = "com.zxt.dlna.dmp.AIRPLAY_VIDEO";
-    public static final String ACTION_START        = "com.zxt.dlna.dmp.AirPlayService.START";
-    public static final String ACTION_STOP         = "com.zxt.dlna.dmp.AirPlayService.STOP";
+    public static final String ACTION_START         = "com.zxt.dlna.dmp.AirPlayService.START";
+    public static final String ACTION_STOP          = "com.zxt.dlna.dmp.AirPlayService.STOP";
 
     // 当前运行的实例引用 —— 改名时需要重启
     private static AirPlayService mInstance;
 
-    // AirPlay Video HTTP Server（Jetty）
+    // RaopServer native 层（_raop._tcp mDNS + RAOP 监听）
+    private RaopServer mRaopServer;
+    // AirPlay Video HTTP Server（_airplay._tcp mDNS）
     private AirPlayHttpServer mHttpServer;
 
     public static void restart(Context ctx) {
@@ -61,6 +63,9 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         super.onCreate();
         mInstance = this;
         startForegroundNotification();
+        // ★ 先起 native RAOP 层 → _raop._tcp mDNS 注册 → iOS 屏幕镜像能发现设备
+        startNativeRaop();
+        // ★ 再起 AirPlay Video HTTP Server → _airplay._tcp mDNS → App 投屏按钮能发现
         startAirPlayVideoHttp();
         Log.i(TAG, "AirPlayService created");
     }
@@ -83,12 +88,34 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     public void onDestroy() {
         Log.i(TAG, "AirPlayService destroyed");
         stopAirPlayVideoHttp();
+        stopNativeRaop();
         if (mInstance == this) mInstance = null;
         super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) { return null; }
+
+    // ============ Native RAOP Mirroring Server ============
+
+    private void startNativeRaop() {
+        String deviceName = SettingActivity.getRenderName(this);
+        byte[] mac = NetUtils.getLocalMacAddress2();
+        mRaopServer = new RaopServer(null);
+        boolean ok = mRaopServer.startServer(this, deviceName, mac, 7000,
+                ACTION_AIRPLAY, null);
+        Log.i(TAG, "Native RaopServer started=" + ok
+                + ", port=" + mRaopServer.getPort()
+                + ", deviceName=" + deviceName
+                + ", mac=" + NetUtils.bytesToHex(mac));
+    }
+
+    private void stopNativeRaop() {
+        if (mRaopServer != null) {
+            mRaopServer.stopServer();
+            mRaopServer = null;
+        }
+    }
 
     // ============ AirPlay Video HTTP Server ============
 

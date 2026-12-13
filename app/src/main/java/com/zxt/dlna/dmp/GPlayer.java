@@ -161,17 +161,20 @@ public class GPlayer extends Activity implements
         // ★ 屏幕常亮 + 强制唤醒 —— 投屏期间绝不允许 TV 自动休眠
         keepScreenOnAndWakeUp();
 
-        // ★ AirPlay Mirroring 模式 —— 由 AirPlayService 拉起
+        // ★ AirPlay Mirroring 模式 —— 由 AirPlayService 第一帧触发拉起
         String action = intent.getAction();
         if (AirPlayService.ACTION_AIRPLAY.equals(action)) {
             mIsAirPlayMode = true;
-            String deviceName = intent.getStringExtra("airplay_device_name");
-            byte[] mac = intent.getByteArrayExtra("airplay_mac");
-            Log.i(LOGTAG, "AirPlay Mirroring mode: deviceName=" + deviceName);
+            Log.i(LOGTAG, "AirPlay Mirroring mode attach");
 
-            // RaopServer 构造里会自动 surfaceHolder.addCallback(this)
-            // 所以 VideoPlayer 在 surfaceChanged 时自动初始化 MediaCodec
-            mRaopServer = new RaopServer(surfaceView);
+            // ★ RaopServer 已经在 AirPlayService 里 start 过了（native mDNS + RAOP 监听）
+            // Activity 只需要 attach SurfaceView —— VideoPlayer 在 surfaceChanged 时自动 init
+            mRaopServer = RaopServer.attachActivitySurface(surfaceView);
+            if (mRaopServer == null) {
+                Log.e(LOGTAG, "No RaopServer instance! AirPlayService didn't start?");
+                finish();
+                return;
+            }
             // ★ 连接通知 —— 第一帧到达弹 Toast
             mRaopServer.setOnConnectListener(new RaopServer.OnConnectListener() {
                 @Override public void onMirroringConnected() {
@@ -190,11 +193,8 @@ public class GPlayer extends Activity implements
                     });
                 }
             });
-            mRaopServer.startServer(
-                    deviceName != null ? deviceName : "DroidDLNA TV",
-                    mac != null ? mac : new byte[]{0, 0, 0, 0, 0, 0},
-                    0);
-            Log.i(LOGTAG, "RaopServer started, port=" + mRaopServer.getPort());
+            Log.i(LOGTAG, "RaopServer attached, port=" + mRaopServer.getPort()
+                    + ", serverStarted=" + mRaopServer.isStarted());
 
         // ★ AirPlay Video 模式 —— iPhone 发 URL，我们 PlayerEngine 拉（和 DLNA 同构）
         } else if (AirPlayService.ACTION_AIRPLAY_VIDEO.equals(action)) {
@@ -350,8 +350,9 @@ public class GPlayer extends Activity implements
     // ============ 退出 ============
 
     private void exit() {
+        // ★ Activity 退出只 detach Surface + stop player，native server 继续留在 AirPlayService 里
         if (mRaopServer != null) {
-            mRaopServer.stopServer();
+            mRaopServer.detachSurface();  // stop VideoPlayer/AudioPlayer, native 继续监听
             mRaopServer = null;
         }
         releaseScreenWakeLock();

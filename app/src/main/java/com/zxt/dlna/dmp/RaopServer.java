@@ -1,5 +1,6 @@
 package com.zxt.dlna.dmp;
 
+import android.content.Context;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -10,105 +11,176 @@ import com.zxt.dlna.dmp.airplay.AudioPlayer;
 import com.zxt.dlna.dmp.airplay.VideoPlayer;
 
 /**
- * RaopServer —— JNI 桥接层：native RAOP/AirPlay ↔ Java 层 VideoPlayer/AudioPlayer
+ * RaopServer —— JNI 桥接层：native RAOP/AirPlay ↔ Java VideoPlayer/AudioPlayer
  *
- * ★ 生命周期（原 demo 没实现清理，这里补全）：
- *   1. startServer() → native start → mDNS 注册 → RAOP 准备接流
- *   2. surfaceChanged() → new VideoPlayer(surface)
- *      onRecvVideoData() → VideoPlayer.addPacker()
- *      onRecvAudioData() → AudioPlayer.addPacker()
- *   3. stopServer()  → native stop → 先 AudioPlayer.stopPlay() 再 VideoPlayer.stopPlay()
- *      surfaceDestroyed() → stop VideoPlayer（但 AudioPlayer 保留，音频不依赖 Surface）
+ * ★ 两阶段生命周期（关键：native start 不需要 SurfaceView！）：
  *
- *   顺序很重要：先停 native（不再推数据）→ 再停 player（不再消费数据）
- *   否则可能出现 native 还在推但 player 已经 stop 的竞态。
+ *   Stage 1 — AirPlayService.onCreate 里 startServer()
+ *     → native raop_server_start → _raop._tcp mDNS 注册 → iOS 能发现设备
+ *     → VideoPlayer/AudioPlayer 还没建 —— onRecvVideoData/onRecvAudioData 只暂存
  *
- * ★ 配对（Step 5）：
- *   原 demo 没有配对码的 JNI 回调（native pairing.c 处理完 pair-setup 直接返回）。
- *   家庭场景下 AirPlay Mirroring 通常不需要配对。如果需要配对 UI：
- *     1. 给 jni_raop_server.cpp 加 OnPairCode 回调 + Java 层方法 RaopServer.onPairCode(String)
- *     2. 在 raop_handlers.h 的 pair-setup handler 里调 native 回调
- *   RaopServer.OnPairListener 接口已预留，将来接 native 回调时只需要 setListener()。
+ *   Stage 2 — GPlayer Mirroring 模式 attachActivitySurface()
+ *     → VideoPlayer 在 surfaceChanged 时自动 init MediaCodec
+ *     → AudioPlayer 已在 Stage 1 构造好，直接开始消费
+ *     → 第一帧如果已经到了，会立即喂 VideoPlayer
+ *
+ * ★ 全局单例 —— 整个 App 只有一个 native RaopServer 实例
+ *   Service 持有 → Activity 通过 attachActivitySurface() 拿实例 → attach SurfaceView
+ *
+ * ★ 停止链路：
+ *   Activity.exit()  → detachSurface()（stop Video/AudioPlayer, native 继续监听）
+ *   Service.stop()    → stopServer()（native stop，彻底关闭）
  */
 public class RaopServer implements SurfaceHolder.Callback {
 
-    static {
-        System.loadLibrary("raopserver_android");
-    }
-
     private static final String TAG = "RaopServer";
 
-    // ============ 配对回调接口（预留，接 native JNI 后生效） ============
+    // ============ 全局单例 ============
+
+    private static RaopServer mInstance;
+
+    /** Service 里 start 完后 Activity 可以拿到实例来 attach Surface */
+    public static synchronized RaopServer getInstance() { return mInstance; }
+
+    /** Activity 提供 SurfaceView 的轻量 attach（native 已经在跑了） */
+    public static synchronized RaopServer attachActivitySurface(SurfaceView surfaceView) {
+        if (mInstance == null) {
+            Log.e(TAG, "attachActivitySurface: no RaopServer instance! Service didn't start?");
+            return null;
+        }
+        mInstance.mSurfaceView = surfaceView;
+        surfaceView.getHolder().addCallback(mInstance);
+        mInstance.mOwnSurfaceView = false;
+        Log.i(TAG, "attachActivitySurface: attached");
+        return mInstance;
+    }
+
+    // ============ 回调接口 ============
 
     public interface OnPairListener {
-        /**
-         * native 层收到 pair-setup 请求时回调。
-         * @param deviceName  发起配对的 Apple 设备名（如 "John's iPhone"）
-         * @param pairCode    6 位数字配对码
-         */
         void onPairRequest(String deviceName, String pairCode);
-
-        /** 配对完成（可能成功或失败，native 层通知） */
         void onPairResult(boolean success);
+    }
+
+    public interface OnConnectListener {
+        void onMirroringConnected();
+        void onMirroringDisconnected();
     }
 
     private OnPairListener mPairListener;
     public void setOnPairListener(OnPairListener l) { mPairListener = l; }
 
-    // ============ 连接通知（第一帧视频到达时触发一次） ============
-
-    public interface OnConnectListener {
-        /** Mirroring 第一帧 H.264 到达 —— AirPlay 屏幕镜像连接成功 */
-        void onMirroringConnected();
-        /** Mirroring 连接断开（native 层不再推数据） */
-        void onMirroringDisconnected();
-    }
-
     private OnConnectListener mConnectListener;
     public void setOnConnectListener(OnConnectListener l) { mConnectListener = l; }
 
-    /** 内部标记 —— 只在第一次帧到达时通知一次 */
     private boolean mMirroringNotified = false;
+
+    // ============ 成员 ============
 
     private VideoPlayer mVideoPlayer;
     private AudioPlayer mAudioPlayer;
-    private final SurfaceView mSurfaceView;
+    private SurfaceView mSurfaceView;
+    private boolean mOwnSurfaceView = false;
     private long mServerId = 0;
     private volatile boolean mStopped = false;
 
-    public RaopServer(SurfaceView surfaceView) {
+    /** 第一帧 Video 到达后要发的 Intent action（通常是拉起 GPlayer Mirroring） */
+    private Context mContext;
+    private String mFirstFrameIntentAction;
+    private boolean mFirstFrameFired = false;
+
+    RaopServer(SurfaceView surfaceView) {
         mSurfaceView = surfaceView;
-        mSurfaceView.getHolder().addCallback(this);
+        if (surfaceView != null) {
+            mOwnSurfaceView = true;
+            surfaceView.getHolder().addCallback(this);
+        }
         // Audio 在 Surface 出现前就准备好（iOS 先推音频后推视频）
         mAudioPlayer = new AudioPlayer();
     }
 
+    /** Service 里起 native server（mDNS 注册 + RAOP 监听）—— 不需要 SurfaceView */
+    public synchronized boolean startServer(Context ctx,
+                                            String deviceName, byte[] hdAddr, int airplayPort,
+                                            String firstFrameIntentAction,
+                                            SurfaceView optionalSurfaceView) {
+        if (mServerId != 0) {
+            Log.w(TAG, "startServer already running, skip");
+            if (optionalSurfaceView != null) attachSurface(optionalSurfaceView);
+            return false;
+        }
+        mStopped = false;
+        mContext = ctx;
+        mFirstFrameIntentAction = firstFrameIntentAction;
+        mFirstFrameFired = false;
+        mServerId = start(deviceName, hdAddr, airplayPort);
+        mInstance = this;
+        Log.i(TAG, "native start → serverId=" + mServerId + ", port=" + getPort());
+        if (optionalSurfaceView != null) attachSurface(optionalSurfaceView);
+        return true;
+    }
+
+    // ============ Activity attach / detach Surface ============
+
+    public void attachSurface(SurfaceView surfaceView) {
+        mSurfaceView = surfaceView;
+        surfaceView.getHolder().addCallback(this);
+        mOwnSurfaceView = false;
+        Log.i(TAG, "attachSurface: registered callback");
+    }
+
+    /** Activity 退出前调用 —— 停 VideoPlayer/AudioPlayer 但 native 继续跑（等下次 Mirroring） */
+    public synchronized void detachSurface() {
+        Log.i(TAG, "detachSurface");
+        if (mVideoPlayer != null) {
+            mVideoPlayer.stopPlay();
+            mVideoPlayer = null;
+        }
+        if (mAudioPlayer != null) {
+            mAudioPlayer.stopPlay();
+            mAudioPlayer = new AudioPlayer();  // 重建空的，下次 attachSurface 时 audio_process 能用
+        }
+        mMirroringNotified = false;
+    }
+
     // ============ JNI 数据回调 ============
 
-    /** native 层收到 H.264 NAL 帧 → 喂 MediaCodec */
     public void onRecvVideoData(byte[] nal, int nalType,
                                 long dts, long pts, int width, int height) {
-        if (mStopped || mVideoPlayer == null) return;
+        if (mStopped) return;
 
-        // ★ 第一帧到达 → 通知连接成功（只通知一次）
+        // ★ 第一帧到达 → 通知连接 + 如果没 Activity 则发 Intent 拉起 GPlayer Mirroring
         if (!mMirroringNotified) {
             mMirroringNotified = true;
-            Log.i(TAG, "Mirroring first frame received → connected");
+            Log.i(TAG, "Mirroring first frame → VideoSize=" + width + "x" + height);
             if (mConnectListener != null) {
                 try { mConnectListener.onMirroringConnected(); } catch (Throwable ignore) {}
             }
+            if (!mFirstFrameFired && mContext != null && mFirstFrameIntentAction != null) {
+                mFirstFrameFired = true;
+                try {
+                    android.content.Intent intent = new android.content.Intent(mFirstFrameIntentAction);
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    mContext.startActivity(intent);
+                    Log.i(TAG, "First frame → launched GPlayer");
+                } catch (Throwable t) {
+                    Log.e(TAG, "Failed to launch GPlayer on first frame", t);
+                }
+            }
         }
 
-        NALPacket p = new NALPacket();
-        p.nalData = nal;
-        p.nalType = nalType;
-        p.pts = pts;
-        p.width = width;
-        p.height = height;
-        mVideoPlayer.addPacker(p);
+        if (mVideoPlayer != null) {
+            NALPacket p = new NALPacket();
+            p.nalData = nal;
+            p.nalType = nalType;
+            p.pts = pts;
+            p.width = width;
+            p.height = height;
+            mVideoPlayer.addPacker(p);
+        }
     }
 
-    /** native 层收到 PCM 数据 → 喂 AudioTrack */
     public void onRecvAudioData(short[] pcm, long pts) {
         if (mStopped || mAudioPlayer == null) return;
         PCMPacket p = new PCMPacket();
@@ -121,81 +193,48 @@ public class RaopServer implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        Log.i(TAG, "surfaceCreated: " + holder.getSurface());
+        Log.i(TAG, "surfaceCreated");
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        // Surface 就绪 → 启动 VideoPlayer
-        // 如果之前已经有（比如旋转重建），先 stop 再 new
+        Log.i(TAG, "surfaceChanged → create VideoPlayer, surface=" + holder.getSurface());
         if (mVideoPlayer != null) {
-            Log.w(TAG, "surfaceChanged but VideoPlayer already exists, restarting");
             mVideoPlayer.stopPlay();
             mVideoPlayer = null;
         }
         mVideoPlayer = new VideoPlayer(holder.getSurface());
-        Log.i(TAG, "VideoPlayer created, surface=" + holder.getSurface());
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        Log.i(TAG, "surfaceDestroyed — stopping VideoPlayer");
-        // Surface 被销毁 → 停 VideoPlayer（MediaCodec 绑定 Surface，Surface 没了就必须释放）
+        Log.i(TAG, "surfaceDestroyed → stop VideoPlayer");
         if (mVideoPlayer != null) {
             mVideoPlayer.stopPlay();
             mVideoPlayer = null;
         }
-        // AudioPlayer 不依赖 Surface，保留
     }
 
-    // ============ Native Server 生命周期 ============
+    // ============ 完整停止 ============
 
-    public synchronized void startServer(String deviceName, byte[] hdAddr, int airplayPort) {
-        if (mServerId != 0) {
-            Log.w(TAG, "startServer already running, skip");
-            return;
-        }
-        mStopped = false;
-        mServerId = start(deviceName, hdAddr, airplayPort);
-        Log.i(TAG, "native start → serverId=" + mServerId);
-    }
-
-    /**
-     * 完整停止链路：native stop → player stop → 清理
-     * 顺序不能反：先停 native（不再推数据）→ 再停 player（不再消费数据）
-     */
     public synchronized void stopServer() {
         mStopped = true;
-        Log.i(TAG, "stopServer begin");
+        Log.i(TAG, "stopServer begin, serverId=" + mServerId);
 
-        // 通知连接断开（如果之前连过）
         if (mMirroringNotified && mConnectListener != null) {
             try { mConnectListener.onMirroringDisconnected(); } catch (Throwable ignore) {}
         }
         mMirroringNotified = false;
 
-        // 1. 先停 native（不再接收 RAOP 连接，不再推数据到 Java 层）
+        if (mVideoPlayer != null) { mVideoPlayer.stopPlay(); mVideoPlayer = null; }
+        if (mAudioPlayer != null) { mAudioPlayer.stopPlay(); mAudioPlayer = null; }
+
         if (mServerId != 0) {
-            try {
-                stop(mServerId);
-            } catch (Throwable t) {
-                Log.w(TAG, "native stop failed", t);
-            }
+            try { stop(mServerId); } catch (Throwable t) { Log.w(TAG, "native stop failed", t); }
             mServerId = 0;
         }
 
-        // 2. 停 VideoPlayer（依赖 Surface，必须在 Surface 还活着时 stop 才安全）
-        if (mVideoPlayer != null) {
-            mVideoPlayer.stopPlay();
-            mVideoPlayer = null;
-        }
-
-        // 3. 停 AudioPlayer（独立）
-        if (mAudioPlayer != null) {
-            mAudioPlayer.stopPlay();
-            mAudioPlayer = null;
-        }
-
+        if (mInstance == this) mInstance = null;
         Log.i(TAG, "stopServer done");
     }
 
@@ -205,6 +244,8 @@ public class RaopServer implements SurfaceHolder.Callback {
         }
         return 0;
     }
+
+    public boolean isStarted() { return mServerId != 0; }
 
     // ============ JNI ============
 
