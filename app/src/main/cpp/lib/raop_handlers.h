@@ -85,11 +85,38 @@ raop_handler_info(raop_conn_t *conn,
 			,0x00,0x00,0x02,0xa8
 	};
 	size_t len = sizeof(info);
+
+	/* ★ 模板里的 name 是写死的 "AppleTV"，iOS 连上后就会把设备名显示成 AppleTV。
+	   把模板解析成 plist、换成真实设备名（如 "糯米44"）再序列化回去。 */
+	plist_t root = NULL;
+	plist_from_bin(info, (uint32_t) len, &root);
+	if (root) {
+		const char *device_name = raop_get_device_name(conn->raop);
+		if (!device_name || !device_name[0]) {
+			device_name = "Apple TV";
+		}
+		plist_dict_set_item(root, "name", plist_new_string(device_name));
+
+		char *bin = NULL;
+		uint32_t bin_len = 0;
+		plist_to_bin(root, &bin, &bin_len);
+		plist_free(root);
+		if (bin && bin_len > 0) {
+			logger_log(conn->raop->logger, LOGGER_INFO,
+			           "GET /info → name = %s (%u bytes)", device_name, bin_len);
+			*response_data = bin;
+			*response_datalen = (int) bin_len;
+			http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+			return;
+		}
+		free(bin);
+	}
+
+	/* 解析/序列化失败时回退到原始模板 */
 	*response_data = malloc(len);
 	memcpy(*response_data, info, len);
 	if (*response_data) {
         http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
-        //http_response_add_header(response, "Date", "Sun, 27 Jan 2019 10:32:17 GMT");
 		*response_datalen = len;
 	}
 }
@@ -147,6 +174,17 @@ raop_handler_pairverify(raop_conn_t *conn,
 		/* We can fall through these errors, the result will just be garbage... */
 		if (pairing_session_handshake(conn->pairing, data + 4, data + 4 + 32)) {
 			logger_log(conn->raop->logger, LOGGER_ERR, "Error initializing pair-verify handshake");
+		}
+		/* ★ 把 ecdh_secret 存到 raop 级别：iOS 常常在另一条 TCP 连接上做 SETUP，
+		   只放在 per-connection 的 pairing session 里会取到全 0 → 解密全乱 */
+		pairing_get_ecdh_secret_key(conn->pairing, conn->raop->ecdh_secret);
+		conn->raop->ecdh_secret_valid = 1;
+		{
+			char ecdhhex[32 * 3 + 1];
+			int i;
+			for (i = 0; i < 32; i++) sprintf(ecdhhex + i * 3, "%02x ", conn->raop->ecdh_secret[i]);
+			ecdhhex[32 * 3] = '\0';
+			logger_log(conn->raop->logger, LOGGER_INFO, "pair-verify ecdh = %s", ecdhhex);
 		}
 		if (pairing_session_get_public_key(conn->pairing, public_key)) {
 			logger_log(conn->raop->logger, LOGGER_ERR, "Error getting ECDH public key");
@@ -225,6 +263,28 @@ raop_handler_options(raop_conn_t *conn,
 	http_response_add_header(response, "Public", "SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER");
 }
 
+/* AirPlay Video: POST /play —— URL 在 Content-Location header 里 */
+static void
+raop_handler_play(raop_conn_t *conn,
+                  http_request_t *request, http_response_t *response,
+                  char **response_data, int *response_datalen)
+{
+	const char *url = http_request_get_header(request, "Content-Location");
+	const char *pos_str = http_request_get_header(request, "Start-Position");
+	float start_pos = 0.0f;
+
+	if (pos_str) {
+		start_pos = (float) atof(pos_str);
+	}
+	logger_log(conn->raop->logger, LOGGER_INFO,
+	           "AirPlay Video /play url=%s start=%.3f", url ? url : "(null)", start_pos);
+
+	if (url && conn->raop->callbacks.play_process) {
+		conn->raop->callbacks.play_process(conn->raop->callbacks.cls, url, start_pos);
+	}
+	http_response_add_header(response, "Content-Type", "text/plain");
+}
+
 static void
 raop_handler_setup(raop_conn_t *conn,
                    http_request_t *request, http_response_t *response,
@@ -296,6 +356,32 @@ raop_handler_setup(raop_conn_t *conn,
         logger_log(conn->raop->logger, LOGGER_DEBUG, "fairplay_decrypt ret = %d", ret);
         unsigned char ecdh_secret[32];
         pairing_get_ecdh_secret_key(conn->pairing, ecdh_secret);
+        {
+            int i, ecdh_zero = 1;
+            for (i = 0; i < 32; i++) if (ecdh_secret[i]) ecdh_zero = 0;
+            if (ecdh_zero && conn->raop->ecdh_secret_valid) {
+                /* 本连接没做过 pair-verify，用 raop 级别保存的那份 */
+                memcpy(ecdh_secret, conn->raop->ecdh_secret, 32);
+                logger_log(conn->raop->logger, LOGGER_INFO, "SETUP: use shared ecdh_secret from pair-verify connection");
+            }
+        }
+        {
+            /* ★ 确认密钥材料：mirror 视频/音频都是 sha512(aeskey||ecdh_secret) 派生，
+               ecdh 全 0 就说明 pair-verify 没完成，解出来必然是乱码 */
+            char keyhex[16 * 3 + 1], ecdhhex[32 * 3 + 1];
+            int i, ecdh_zero = 1;
+            for (i = 0; i < 16; i++) sprintf(keyhex + i * 3, "%02x ", aeskey[i]);
+            keyhex[16 * 3] = '\0';
+            for (i = 0; i < 32; i++) {
+                sprintf(ecdhhex + i * 3, "%02x ", ecdh_secret[i]);
+                if (ecdh_secret[i]) ecdh_zero = 0;
+            }
+            ecdhhex[32 * 3] = '\0';
+            logger_log(conn->raop->logger, LOGGER_INFO,
+                       "SETUP key: ekey_len = %llu fairplay_ret = %d aeskey = %s", ekey_len, ret, keyhex);
+            logger_log(conn->raop->logger, LOGGER_INFO,
+                       "SETUP ecdh_secret(zero=%d) = %s", ecdh_zero, ecdhhex);
+        }
         conn->raop_rtp_mirror = raop_rtp_mirror_init(conn->raop->logger, &conn->raop->callbacks, conn->remote, conn->remotelen, aeskey, ecdh_secret, timing_rport);
         conn->raop_rtp = raop_rtp_init(conn->raop->logger, &conn->raop->callbacks, conn->remote, conn->remotelen, aeskey, aesiv, ecdh_secret, timing_rport);
     } else {

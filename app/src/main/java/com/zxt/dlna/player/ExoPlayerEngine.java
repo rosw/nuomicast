@@ -12,8 +12,10 @@ import com.google.android.exoplayer2.LoadControl;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
+import com.google.android.exoplayer2.upstream.DefaultDataSource;
 
 import com.zxt.dlna.player.exo.ExoMediaSourceHelper;
 import com.zxt.dlna.util.SimpleLogger;
@@ -36,7 +38,7 @@ public class ExoPlayerEngine implements PlayerEngine {
 
     private static final String TAG = "ExoPlayerEngine";
     /** STATE_READY 后多少秒没渲染出第一帧就算静默黑屏 */
-    private static final int FIRST_FRAME_TIMEOUT_MS = 3000;
+    private static final int FIRST_FRAME_TIMEOUT_MS = 8000;
 
     private final Context mContext;
     private SimpleExoPlayer mPlayer;
@@ -55,17 +57,31 @@ public class ExoPlayerEngine implements PlayerEngine {
     private boolean mVideoFrameRendered;
     private int mVideoWidth;
     private int mVideoHeight;
+    private int mWatchdogRetries;
     private final Runnable mBlackScreenCheck = new Runnable() {
         @Override
         public void run() {
-            if (!mVideoFrameRendered && mPlayer != null
-                    && mPlayer.getPlaybackState() == Player.STATE_READY) {
-                Log.e(TAG, "静默黑屏！STATE_READY 已 " + FIRST_FRAME_TIMEOUT_MS
-                        + "ms，onRenderedFirstFrame 没被调用");
-                if (mCallback != null) {
-                    mCallback.onError("Silent black screen: no video frame rendered after "
-                            + FIRST_FRAME_TIMEOUT_MS + "ms");
+            if (mVideoFrameRendered || mPlayer == null) return;
+            if (mPlayer.getPlaybackState() != Player.STATE_READY) return;
+
+            // 视频轨还没选出来（直播首片/主播放列表解析中）→ 继续等，不能当成黑屏降级
+            if (mPlayer.getVideoFormat() == null) {
+                if (mWatchdogRetries < 3) {
+                    mWatchdogRetries++;
+                    Log.w(TAG, "watchdog: 视频轨尚未选出，继续等待(" + mWatchdogRetries
+                            + "/3) " + FIRST_FRAME_TIMEOUT_MS + "ms");
+                    mMainHandler.postDelayed(this, FIRST_FRAME_TIMEOUT_MS);
+                } else {
+                    Log.w(TAG, "watchdog: 长时间无视频轨，判定为音频流/解析失败，不降级");
                 }
+                return;
+            }
+
+            Log.e(TAG, "静默黑屏！视频轨已就绪(" + mPlayer.getVideoFormat().sampleMimeType
+                    + ") 但 " + FIRST_FRAME_TIMEOUT_MS + "ms 内无首帧");
+            if (mCallback != null) {
+                mCallback.onError("Silent black screen: video track ready but no frame after "
+                        + FIRST_FRAME_TIMEOUT_MS + "ms");
             }
         }
     };
@@ -148,9 +164,16 @@ public class ExoPlayerEngine implements PlayerEngine {
         try {
             releasePlayer();
 
+            // 每次起播重置首帧/看门狗状态
+            mVideoFrameRendered = false;
+            mWatchdogRetries = 0;
+            mPrepared = false;
+
             // 1. 组件
+            // ★ 注：Jellyfin ffmpeg 扩展只有音频 decoder，没有视频
+            // 所以 EXTENSION_RENDERER_MODE 对视频没影响，PREFER 也会走 MediaCodec
             DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(mContext)
-                    .setEnableDecoderFallback(true)  // 硬解码失败自动软解码
+                    .setEnableDecoderFallback(true)
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
             DefaultTrackSelector trackSelector = new DefaultTrackSelector(mContext);
             LoadControl loadControl = new DefaultLoadControl.Builder()
@@ -158,15 +181,14 @@ public class ExoPlayerEngine implements PlayerEngine {
                     .setTargetBufferBytes(32 * 1024 * 1024)
                     .build();
 
-            // 2. 构建 Player (2.19.1: Builder(Context, RenderersFactory, TrackSelector, MediaSource.Factory, LoadControl, BandwidthMeter, AnalyticsCollector))
-            mPlayer = new SimpleExoPlayer.Builder(
-                    mContext,
-                    renderersFactory,
-                    trackSelector,
-                    null,  // MediaSource.Factory —— 我们自己手动 setMediaSource
-                    loadControl,
-                    null,   // BandwidthMeter
-                    null)   // AnalyticsCollector
+            // 2. 构建 Player
+            // ★ 不能用 7 参数构造器：这个 fork 会对 BandwidthMeter/AnalyticsCollector
+            //   做 checkNotNull，传 null 直接 NPE（ExoPlayer.java:639）。
+            //   用 (Context, RenderersFactory) + setter，其余走框架默认值。
+            mPlayer = new SimpleExoPlayer.Builder(mContext, renderersFactory)
+                    .setTrackSelector(trackSelector)
+                    .setMediaSourceFactory(new DefaultMediaSourceFactory(mContext))
+                    .setLoadControl(loadControl)
                     .build();
 
             // 3. 绑定 SurfaceHolder (如果之前已 setDisplay)
@@ -183,8 +205,13 @@ public class ExoPlayerEngine implements PlayerEngine {
                             && mPlayer.getPlayWhenReady() && !mPrepared) {
                         mPrepared = true;
                         // STATE_READY → 启动静默黑屏超时检测
+                        // 注意：这里不能重置 mVideoFrameRendered —— 首帧可能早于 READY 到达，
+                        // 重置会导致 watchdog 误判黑屏（重置统一放在 prepareAsync）
                         mMainHandler.removeCallbacks(mBlackScreenCheck);
-                        mVideoFrameRendered = false;
+                        com.google.android.exoplayer2.Format vf = mPlayer.getVideoFormat();
+                        Log.d(TAG, "STATE_READY, videoFormat=" + (vf == null ? "null(尚未选轨)"
+                                : vf.sampleMimeType + " " + vf.width + "x" + vf.height
+                                  + " codecs=" + vf.codecs));
                         mMainHandler.postDelayed(mBlackScreenCheck, FIRST_FRAME_TIMEOUT_MS);
                         Log.d(TAG, "STATE_READY, start " + FIRST_FRAME_TIMEOUT_MS + "ms watchdog");
                         if (mCallback != null) {

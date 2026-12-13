@@ -39,11 +39,24 @@ mirror_buffer_init_aes(mirror_buffer_t *mirror_buffer, uint64_t streamConnection
 {
     sha512_context ctx;
     unsigned char eaeskey[64] = {0};
+    int i;
     memcpy(eaeskey, mirror_buffer->aeskey, 16);
     sha512_init(&ctx);
     sha512_update(&ctx, eaeskey, 16);
     sha512_update(&ctx, mirror_buffer->ecdh_secret, 32);
     sha512_final(&ctx, eaeskey);
+
+    /* ★ 关键：没有做过 pair-verify 时 ecdh_secret 全 0，此时 iOS 用的是
+       fairplay 直接解出来的 16 字节 aeskey 本身来派生流密钥；
+       若仍按 sha512(aeskey||ecdh)[0..16] 派生，解出来全是随机乱码（黑屏）。 */
+    int ecdh_zero = 1;
+    for (i = 0; i < 32; i++) {
+        if (mirror_buffer->ecdh_secret[i]) {
+            ecdh_zero = 0;
+            break;
+        }
+    }
+    const unsigned char *derive_key = ecdh_zero ? mirror_buffer->aeskey : eaeskey;
 
     unsigned char hash1[64];
     unsigned char hash2[64];
@@ -55,18 +68,22 @@ mirror_buffer_init_aes(mirror_buffer_t *mirror_buffer, uint64_t streamConnection
     sprintf(sivall, "%s%llu", siv, streamConnectionID);
     sha512_init(&ctx);
     sha512_update(&ctx, skeyall, strlen(skeyall));
-    sha512_update(&ctx, eaeskey, 16);
+    sha512_update(&ctx, derive_key, 16);
     sha512_final(&ctx, hash1);
 
     sha512_init(&ctx);
     sha512_update(&ctx, sivall, strlen(sivall));
-    sha512_update(&ctx, eaeskey, 16);
+    sha512_update(&ctx, derive_key, 16);
     sha512_final(&ctx, hash2);
 
     unsigned char decrypt_aeskey[16];
     unsigned char decrypt_aesiv[16];
     memcpy(decrypt_aeskey, hash1, 16);
     memcpy(decrypt_aesiv, hash2, 16);
+    logger_log(mirror_buffer->logger, LOGGER_INFO,
+               "mirror aes init: ecdh_zero = %d (derive from %s), key = %02x%02x%02x%02x...",
+               ecdh_zero, ecdh_zero ? "raw aeskey" : "sha512(aeskey||ecdh)",
+               decrypt_aeskey[0], decrypt_aeskey[1], decrypt_aeskey[2], decrypt_aeskey[3]);
 #ifdef DUMP_KEI_IV
     FILE* keyfile = fopen("/sdcard/111.keyiv", "wb");
     fwrite(decrypt_aeskey, 16, 1, keyfile);

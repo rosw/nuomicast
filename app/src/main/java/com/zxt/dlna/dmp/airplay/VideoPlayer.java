@@ -39,12 +39,20 @@ public class VideoPlayer extends Thread {
     private static final String TAG = "VideoPlayer";
 
     private final String mMimeType = "video/avc";
-    private final MediaCodec.BufferInfo mBufferInfo = new MediaCodec.BufferInfo();
-    private MediaCodec mDecoder = null;
+    private MediaCodec.BufferInfo mBufferInfo = new MediaCodec.BufferInfo();
+    private volatile MediaCodec mDecoder = null;
     private Surface mSurface = null;
     private volatile boolean mIsEnd = false;
     private final List<NALPacket> mListBuffer =
             Collections.synchronizedList(new ArrayList<NALPacket>());
+
+    /** 当前解码器已配置的分辨率 —— 用来判断 SPS/PPS 是不是只是周期性重发 */
+    private int mConfiguredWidth = -1;
+    private int mConfiguredHeight = -1;
+
+    // 埋点：确认 NAL 有没有真正进入 / 走出硬解
+    private int mQueuedInputs = 0;
+    private int mRenderedFrames = 0;
 
     // ============ 软解 fallback 状态 ============
 
@@ -71,6 +79,8 @@ public class VideoPlayer extends Thread {
     }
 
     private synchronized void releaseDecoder() {
+        mConfiguredWidth = -1;
+        mConfiguredHeight = -1;
         if (mDecoder == null) return;
         try { mDecoder.stop(); } catch (Throwable ignore) {}
         try { mDecoder.release(); } catch (Throwable ignore) {}
@@ -114,6 +124,16 @@ public class VideoPlayer extends Thread {
     }
 
     private void tryConfigureHardware(NALPacket spsPpsPacket) {
+        // ★ iOS 镜像过程中会周期性重发 SPS/PPS（分辨率不变、也不带新的关键帧）。
+        //   如果每次都重建解码器，参考帧全部丢失 → 画面永久卡住（黑屏/定格）。
+        //   分辨率没变就直接忽略，只有真换分辨率才重建。
+        if (mDecoder != null
+                && spsPpsPacket.width == mConfiguredWidth
+                && spsPpsPacket.height == mConfiguredHeight) {
+            Log.i(TAG, "SPS/PPS 分辨率未变(" + mConfiguredWidth + "x" + mConfiguredHeight
+                    + ")，忽略，不重建解码器");
+            return;
+        }
         try {
             releaseDecoder();
             MediaFormat format = MediaFormat.createVideoFormat(
@@ -124,6 +144,8 @@ public class VideoPlayer extends Thread {
             mDecoder.configure(format, mSurface, null, 0);
             mDecoder.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT);
             mDecoder.start();
+            mConfiguredWidth = spsPpsPacket.width;
+            mConfiguredHeight = spsPpsPacket.height;
             Log.i(TAG, "硬解成功: " + spsPpsPacket.width + "x" + spsPpsPacket.height);
         } catch (Throwable t) {
             Log.w(TAG, "硬解失败 → 软解 fallback: " + t.getMessage());
@@ -207,6 +229,9 @@ public class VideoPlayer extends Thread {
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
                 continue;
             }
+            // ★ 每轮先排空输出：解码器内部缓冲占满后就不会再收输入，
+            //   只喂不排会造成永久死锁（画面卡在第 N 帧）
+            drainOutput();
             if (mListBuffer.isEmpty()) {
                 try { sleep(10); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -217,34 +242,72 @@ public class VideoPlayer extends Thread {
                 if (mListBuffer.isEmpty()) continue;
                 pkt = mListBuffer.remove(0);
             }
-            if (pkt != null) doDecode(pkt);
+            if (pkt != null) {
+                if (!feedInput(pkt)) {
+                    // 输入缓冲暂时用满：把这包放回去，避免丢帧（尤其关键帧）
+                    synchronized (mListBuffer) {
+                        mListBuffer.add(0, pkt);
+                    }
+                    try { sleep(5); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+            }
         }
     }
 
-    private void doDecode(NALPacket nalPacket) {
-        final int TIMEOUT_USEC = 10000;
+    /** 把所有已解码完成的帧取出来渲染（超时 0，取完即返回） */
+    private void drainOutput() {
         if (mDecoder == null) return;
+        for (int i = 0; i < 64; i++) {
+            int index;
+            try { index = mDecoder.dequeueOutputBuffer(mBufferInfo, 0); }
+            catch (Throwable t) { return; }
+            if (index >= 0) {
+                try { mDecoder.releaseOutputBuffer(index, true); } catch (Throwable ignore) {}
+                mRenderedFrames++;
+                if (mRenderedFrames == 1 || mRenderedFrames % 30 == 0) {
+                    Log.i(TAG, "渲染帧数=" + mRenderedFrames + ", queued=" + mQueuedInputs);
+                }
+            } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat fmt = null;
+                try { fmt = mDecoder.getOutputFormat(); } catch (Throwable ignore) {}
+                Log.i(TAG, "输出格式变化: " + fmt);
+            } else {
+                return;
+            }
+        }
+    }
+
+    /** @return false 表示解码器输入缓冲暂时不可用，调用方需要保留这一包 */
+    private boolean feedInput(NALPacket nalPacket) {
+        final int TIMEOUT_USEC = 10000;
+        if (mDecoder == null) return true;
         ByteBuffer[] inputBuffers;
         try { inputBuffers = mDecoder.getInputBuffers(); }
-        catch (Throwable t) { return; }
+        catch (Throwable t) { return true; }
 
         int inputBufIndex;
         try { inputBufIndex = mDecoder.dequeueInputBuffer(TIMEOUT_USEC); }
-        catch (Throwable t) { return; }
-        if (inputBufIndex >= 0) {
-            ByteBuffer inputBuf = inputBuffers[inputBufIndex];
-            inputBuf.clear();
-            inputBuf.put(nalPacket.nalData);
-            inputBuf.flip();
-            try {
-                mDecoder.queueInputBuffer(inputBufIndex, 0,
-                        nalPacket.nalData.length, nalPacket.pts, 0);
-            } catch (Throwable ignore) {}
+        catch (Throwable t) { return true; }
+        if (inputBufIndex < 0) {
+            return false;
         }
+        ByteBuffer inputBuf = inputBuffers[inputBufIndex];
+        inputBuf.clear();
+        inputBuf.put(nalPacket.nalData);
+        inputBuf.flip();
         try {
-            int outputIndex = mDecoder.dequeueOutputBuffer(mBufferInfo, TIMEOUT_USEC);
-            if (outputIndex >= 0) mDecoder.releaseOutputBuffer(outputIndex, true);
-        } catch (Throwable ignore) {}
+            mDecoder.queueInputBuffer(inputBufIndex, 0,
+                    nalPacket.nalData.length, nalPacket.pts, 0);
+            mQueuedInputs++;
+            if (mQueuedInputs == 1) {
+                Log.i(TAG, "首个 NAL 已入解码器, len=" + nalPacket.nalData.length
+                        + ", type=" + (nalPacket.nalData.length > 4 ? (nalPacket.nalData[4] & 0x1F) : -1));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "queueInputBuffer failed: " + t);
+        }
+        return true;
     }
 
     // ====================================================================

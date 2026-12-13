@@ -92,8 +92,23 @@ raop_buffer_init_key_iv(raop_buffer_t *raop_buffer,
     sha512_update(&ctx, eaeskey, 16);
     sha512_update(&ctx, ecdh_secret, 32);
     sha512_final(&ctx, eaeskey);
-    memcpy(raop_buffer->aeskey, eaeskey, 16);
+
+    /* ★ 没有 pair-verify（ecdh 全 0）时，RAOP 音频用的就是 fairplay 解出的 16 字节 key，
+       不是 sha512(aeskey||ecdh)[0..16]；否则 AAC 包全是乱码 → 爆音 */
+    int i, ecdh_zero = 1;
+    for (i = 0; i < 32; i++) {
+        if (ecdh_secret[i]) {
+            ecdh_zero = 0;
+            break;
+        }
+    }
+    if (ecdh_zero) {
+        memcpy(raop_buffer->aeskey, aeskey, 16);
+    } else {
+        memcpy(raop_buffer->aeskey, eaeskey, 16);
+    }
     memcpy(raop_buffer->aesiv, aesiv, RAOP_AESIV_LEN);
+    logger_log(raop_buffer->logger, LOGGER_INFO, "audio aes init: ecdh_zero = %d", ecdh_zero);
 #ifdef DUMP_AUDIO
     if (file_keyiv != NULL) {
         fwrite(raop_buffer->aeskey, 16, 1, file_keyiv);

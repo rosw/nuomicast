@@ -42,6 +42,14 @@ struct raop_s {
 	httpd_t *httpd;
 
     unsigned short port;
+
+	/* 真实设备名（"糯米44" 之类），/info plist 里的 name 用它，不能写死 AppleTV */
+	char device_name[128];
+
+	/* iOS 可能在不同 TCP 连接上做 pair-verify 和 RTSP SETUP，
+	   所以 ecdh_secret 要在 raop 级别共享，否则 SETUP 连接上取到的是全 0 */
+	unsigned char ecdh_secret[32];
+	int ecdh_secret_valid;
 };
 
 struct raop_conn_s {
@@ -151,6 +159,8 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 	raop_handler_t handler = NULL;
 	if (!strcmp(method, "GET") && !strcmp(url, "/info")) {
 		handler = &raop_handler_info;
+	} else if (!strcmp(method, "POST") && !strcmp(url, "/play")) {
+		handler = &raop_handler_play;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/pair-setup")) {
 		handler = &raop_handler_pairsetup;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/pair-verify")) {
@@ -323,6 +333,24 @@ raop_get_port(raop_t *raop)
 {
     assert(raop);
     return raop->port;
+}
+
+void
+raop_set_device_name(raop_t *raop, const char *name)
+{
+    assert(raop);
+    if (!name) {
+        return;
+    }
+    strncpy(raop->device_name, name, sizeof(raop->device_name) - 1);
+    raop->device_name[sizeof(raop->device_name) - 1] = '\0';
+}
+
+const char *
+raop_get_device_name(raop_t *raop)
+{
+    assert(raop);
+    return raop->device_name;
 }
 
 void *

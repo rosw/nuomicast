@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -214,23 +215,33 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     }
 
     private void doRegisterMdnsInBackground(String ip) {
-        Log.i(TAG, "WiFi IP = " + ip + " → start jmdns mDNS register (background thread)");
-        // _raop._tcp（原生 RAOP RTSP 端口）
-        if (mRaopServer != null && mRaopServer.isStarted()) {
-            int raopPort = mRaopServer.getPort();
-            if (raopPort > 0) {
-                mHttpServer.registerRaopMdns(raopPort);
-            } else {
-                Log.w(TAG, "RAOP port=0 — skip _raop._tcp");
+        Log.i(TAG, "WiFi IP = " + ip + " → start mDNS register (background thread)");
+        // ★ 关键：YUNOS netd 防火墙默认拦 UDP 组播入站
+        // 必须显式调 setWifiMulticastEnabled(true) 才能放行！
+        WifiManager wm = (WifiManager) getSystemService(Context.WIFI_SERVICE);
+        if (wm != null) {
+            try {
+                java.lang.reflect.Method m = WifiManager.class.getMethod("setWifiMulticastEnabled", boolean.class);
+                m.invoke(wm, true);
+                Log.i(TAG, "✅ WifiMulticastEnabled = true (via reflection)");
+            } catch (Throwable t) {
+                Log.w(TAG, "setWifiMulticastEnabled failed", t);
             }
-        } else {
-            Log.w(TAG, "RaopServer not started — skip _raop._tcp");
         }
-        // _airplay._tcp（Jetty HTTP 端口）
-        if (mHttpServer.isRunning() && mHttpServer.getPort() > 0) {
-            mHttpServer.registerAirplayMdns();
+        // ★ 关键：_raop 和 _airplay 必须指向同一个 native 端口。
+        // iOS 的 /info、/pair-setup、/pair-verify、/fp-setup 和 RTSP SETUP
+        // 都在同一条 TCP 连接上完成，native 侧握手状态是 per-connection 的，
+        // 拆到 Jetty 上握手必然失败（症状就是设备能发现但点不动）。
+        int nativePort = (mRaopServer != null && mRaopServer.isStarted()) ? mRaopServer.getPort() : 0;
+        if (nativePort > 0) {
+            mHttpServer.registerRaopMdns(nativePort);
+            mHttpServer.registerAirplayMdns(nativePort);
+            Log.i(TAG, "mDNS registered: _raop + _airplay → native port " + nativePort);
         } else {
-            Log.w(TAG, "Jetty not running — skip _airplay._tcp");
+            Log.w(TAG, "RaopServer not started — _raop skipped, _airplay falls back to Jetty (mirroring will fail)");
+            if (mHttpServer.isRunning() && mHttpServer.getPort() > 0) {
+                mHttpServer.registerAirplayMdns(mHttpServer.getPort());
+            }
         }
     }
 

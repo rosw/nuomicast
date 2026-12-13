@@ -85,6 +85,28 @@ video_process(void *cls, h264_decode_struct *data)
     OnRecvVideoData(cls, data);
 }
 
+/* ★ AirPlay Video —— native POST /play 收到 URL 后回调 Java 去拉起播放器 */
+void OnAirPlayPlay(void *observer, const char *url, float startPos) {
+    jobject obj = (jobject) observer;
+    JNIEnv* jniEnv = NULL;
+    g_JavaVM->AttachCurrentThread(&jniEnv, NULL);
+    jclass cls = jniEnv->GetObjectClass(obj);
+    jmethodID m = jniEnv->GetMethodID(cls, "onAirPlayPlay", "(Ljava/lang/String;F)V");
+    if (m != NULL && url != NULL) {
+        jstring jurl = jniEnv->NewStringUTF(url);
+        jniEnv->CallVoidMethod(obj, m, jurl, startPos);
+        jniEnv->DeleteLocalRef(jurl);
+    }
+    jniEnv->DeleteLocalRef(cls);
+    g_JavaVM->DetachCurrentThread();
+}
+
+extern "C" void
+play_process(void *cls, const char *url, float start_pos)
+{
+    OnAirPlayPlay(cls, url, start_pos);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_JavaVM = vm;
@@ -97,7 +119,7 @@ Java_com_zxt_dlna_dmp_RaopServer_start(JNIEnv* env, jobject object, jstring devi
     jbyte *hw_addr = env->GetByteArrayElements(hwAddr, 0);
     jsize hw_addr_len = env->GetArrayLength(hwAddr);
     void* cls = (void *) env->NewGlobalRef(object);
-    raop_server_t* raop_server = raop_server_init(cls, audio_process, video_process);
+    raop_server_t* raop_server = raop_server_init(cls, audio_process, video_process, play_process);
     raop_server_start(raop_server, device_name, (char*) hw_addr, hw_addr_len);
     env->ReleaseByteArrayElements(hwAddr, hw_addr, 0);
     env->ReleaseStringUTFChars(deviceName, device_name);

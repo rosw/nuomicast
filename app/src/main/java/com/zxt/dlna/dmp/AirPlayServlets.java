@@ -43,6 +43,59 @@ class AirPlayServlets {
         }
     }
 
+    /** GET /info —— AirPlay 2 设备信息探测，iOS 拿到设备后第一件事就是问这里 */
+    static class InfoServlet extends HttpServlet {
+        private final AirPlayHttpServer mServer;
+        InfoServlet(AirPlayHttpServer server) { mServer = server; }
+
+        private static final String PK_HEX =
+                "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7";
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+            String mac = NetUtils.bytesToHex(mServer.getDeviceId());
+            String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+                    + "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>deviceID</key><string>" + mac + "</string>"
+                    + "<key>macAddress</key><string>" + mac + "</string>"
+                    + "<key>name</key><string>" + xmlEscape(mServer.getDeviceName()) + "</string>"
+                    + "<key>model</key><string>AppleTV3,1</string>"
+                    + "<key>features</key><integer>" + AirPlayHttpServer.FEATURES_64 + "</integer>"
+                    + "<key>flags</key><integer>4</integer>"
+                    + "<key>vv</key><integer>2</integer>"
+                    + "<key>srcvers</key><string>220.68</string>"
+                    + "<key>protocolVersion</key><string>1.1</string>"
+                    + "<key>pi</key><string>2e388006-13ba-4041-9a67-25dd4a43d536</string>"
+                    + "<key>pk</key><data>" + pkBase64() + "</data>"
+                    + "</dict></plist>";
+            resp.setStatus(HttpServletResponse.SC_OK);
+            resp.setContentType("text/x-apple-plist+xml");
+            try (PrintWriter w = resp.getWriter()) { w.write(xml); }
+            Log.i("AirPlayHttp", "GET /info → 200, deviceID=" + mac + ", name=" + mServer.getDeviceName());
+        }
+
+        /** AirPlay 2 的 /info 有时走 POST，行为和 GET 相同 */
+        @Override
+        protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+            doGet(req, resp);
+        }
+
+        private static String pkBase64() {
+            byte[] raw = new byte[PK_HEX.length() / 2];
+            for (int i = 0; i < raw.length; i++) {
+                raw[i] = (byte) Integer.parseInt(PK_HEX.substring(i * 2, i * 2 + 2), 16);
+            }
+            return android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP);
+        }
+
+        private static String xmlEscape(String s) {
+            if (s == null) return "";
+            return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        }
+    }
+
     /** POST /play —— iPhone 告诉我们视频 URL，我们自己拉（和 DLNA Video 同构） */
     static class PlayServlet extends HttpServlet {
         private final AirPlayHttpServer mServer;

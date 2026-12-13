@@ -5,6 +5,8 @@ import com.zxt.dlna.dmp.airplay.NetUtils;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.util.Log;
 
 import org.eclipse.jetty.server.Server;
@@ -21,10 +23,8 @@ import org.eclipse.jetty.servlet.ServletHolder;
  * iPhone 发视频 → POST /play（Content-Location header 带 URL）→ 我们 playerEngine.setDataSource(url)
  * 这个和 DLNA Video 在播放层上完全同构，都是 PlayerEngine 拉 URL。
  *
- * mDNS `_airplay._tcp` 由 native 层注册（raop port + 1），
- * 但那个 port 上的 httpd 只识别 RAOP RTSP，Video 端点全返回 404。
- * 所以我们这里起一个独立的 Jetty Server 监听新端口（默认 7100），
- * 再用 jmdns 覆盖注册 `_airplay._tcp` 指向这个新端口。
+ * mDNS 注册用 Android 原生 NsdManager（走系统 mdnsd daemon），
+ * 而不是 jmdns（纯 Java UDP 组播）—— 老 YUNOS 盒子的 netd 会拦用户态 224.0.0.251 UDP 入站。
  */
 public class AirPlayHttpServer {
 
@@ -40,6 +40,10 @@ public class AirPlayHttpServer {
           | (1 << 7)  // Screen Mirroring
           | (1 << 8)  // ScreenRotate
           | (1 << 9); // Audio
+
+    // ★ 对外统一声明的能力位（低 32 位, 高 32 位）—— mDNS TXT 和 /info 必须一致
+    static final String FEATURES_TXT = "0x527FFFF7,0x1E";
+    static final long FEATURES_64 = (0x1EL << 32) | 0x527FFFF7L;
 
     private final Context mContext;
     private Server mJettyServer;
@@ -76,6 +80,7 @@ public class AirPlayHttpServer {
 
             // AirPlay Video / Photos 端点
             ctx.addServlet(new ServletHolder(new AirPlayServlets.ServerInfoServlet(this)),  "/server-info");
+            ctx.addServlet(new ServletHolder(new AirPlayServlets.InfoServlet(this)),        "/info");
             ctx.addServlet(new ServletHolder(new AirPlayServlets.PlayServlet(this)),        "/play");
             ctx.addServlet(new ServletHolder(new AirPlayServlets.RateServlet(this)),        "/rate");
             ctx.addServlet(new ServletHolder(new AirPlayServlets.ScrubServlet(this)),       "/scrub");
@@ -123,50 +128,61 @@ public class AirPlayHttpServer {
     byte[] getDeviceId()   { return NetUtils.getLocalMacAddress2(); }
     int getFeatures()      { return FEATURES; }
 
-    // ============ mDNS 注册（全部用 jmdns —— 纯 Java UDP 组播，不依赖 Android mdnsd） ============
+    // ============ mDNS 注册 —— 用 Android 原生 NsdManager ============
+    // ★ 关键：老 YUNOS 盒子的 netd 会拦用户态 224.0.0.251 UDP 入站
+    // jmdns 是纯 Java UDP 组播 → 只能发 announce，收不到 query → iOS 列表里看不到
+    // NsdManager 走系统 daemon (mdnsd) → 内核层处理组播 → 不受 netd 限制
 
-    private Object mJmdnsInstance;          // 单例 JmDNS —— 注册两个服务共用
-    private Object mAirplayServiceInfo;    // _airplay._tcp
-    private Object mRaopServiceInfo;        // _raop._tcp
+    private NsdManager mNsdManager;
+    private NsdManager.RegistrationListener mAirplayListener;
+    private NsdManager.RegistrationListener mRaopListener;
+    private volatile boolean mAirplayRegistered;
+    private volatile boolean mRaopRegistered;
 
-    /** 懒加载 JmDNS 实例（IP 必须等 WiFi 连上后才能拿到） */
-    private Object getOrCreateJmdns() throws Exception {
-        if (mJmdnsInstance != null) return mJmdnsInstance;
-        String hostAddr = com.zxt.dlna.application.BaseApplication.getHostAddress();
-        if (hostAddr == null || hostAddr.isEmpty()) {
-            throw new IllegalStateException("WiFi IP not ready yet — mDNS deferred");
+    private NsdManager getNsdManager() {
+        if (mNsdManager == null) {
+            mNsdManager = (NsdManager) mContext.getSystemService(Context.NSD_SERVICE);
+            Log.i(TAG, "NsdManager acquired: " + (mNsdManager != null));
         }
-        // ★ 强制只用 IPv4 — 老电视盒子没有 IPv6 全局地址
-        // jmdns 3.5.9 默认同时开 IPv4+IPv6 socket，
-        // 但 IPv6 socket 没有可用网络接口时组播包发不出去
-        System.setProperty("java.net.preferIPv4Stack", "true");
-        Class<?> jmdnsClass = Class.forName("javax.jmdns.JmDNS");
-        java.net.InetAddress local = java.net.InetAddress.getByName(hostAddr);
-        mJmdnsInstance = jmdnsClass.getMethod("create", java.net.InetAddress.class)
-                .invoke(null, local);
-        Log.i(TAG, "JmDNS created on IPv4 " + hostAddr + " (preferIPv4Stack=true)");
-        return mJmdnsInstance;
+        return mNsdManager;
     }
 
-    /** ★ 公共：注册 _airplay._tcp，指向 Jetty HTTP 端口 */
-    public boolean registerAirplayMdns() {
+    /**
+     * ★ 公共：注册 _airplay._tcp
+     * 注意 port 必须传 native RAOP 端口，不能传 Jetty 端口：
+     * iOS 把 /info、/pair-setup、/pair-verify、/fp-setup 和 RTSP SETUP
+     * 放在同一条 TCP 连接上完成，native 侧 pairing/fairplay 状态是 per-connection 的。
+     */
+    public boolean registerAirplayMdns(int port) {
         try {
-            Object jmdns = getOrCreateJmdns();
-            Class<?> serviceInfoClass = Class.forName("javax.jmdns.ServiceInfo");
-            mAirplayServiceInfo = serviceInfoClass
-                    .getMethod("create", String.class, String.class, int.class, int.class, int.class, java.util.Map.class)
-                    .invoke(null,
-                            "_airplay._tcp.local.",
-                            getDeviceName() + "@" + NetUtils.bytesToHex(getDeviceId()).replace(":", ""),
-                            mPort,
-                            1, 0,
-                            buildAirplayTxt());
-            jmdns.getClass().getMethod("registerService", serviceInfoClass).invoke(jmdns, mAirplayServiceInfo);
-            Log.i(TAG, "mDNS _airplay._tcp registered on port " + mPort);
+            NsdManager nsd = getNsdManager();
+            if (nsd == null) { Log.w(TAG, "NsdManager is null!"); return false; }
+            // ★ _airplay._tcp 实例名必须是纯设备名（Apple 规范），不能带 MAC
+            NsdServiceInfo info = new NsdServiceInfo();
+            info.setServiceName(getDeviceName());
+            info.setServiceType("_airplay._tcp.");
+            info.setPort(port);
+            for (java.util.Map.Entry<String, String> e : buildAirplayTxt().entrySet()) {
+                info.setAttribute(e.getKey(), e.getValue());
+            }
+            mAirplayListener = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo i) {
+                    Log.i(TAG, "✅ NsdManager _airplay._tcp registered port=" + port);
+                    mAirplayRegistered = true;
+                }
+                @Override public void onRegistrationFailed(NsdServiceInfo i, int code) {
+                    Log.e(TAG, "❌ NsdManager _airplay._tcp failed code=" + code);
+                }
+                @Override public void onServiceUnregistered(NsdServiceInfo i) {
+                    Log.i(TAG, "NsdManager _airplay._tcp unregistered");
+                    mAirplayRegistered = false;
+                }
+                @Override public void onUnregistrationFailed(NsdServiceInfo i, int code) {
+                    Log.w(TAG, "NsdManager _airplay._tcp unreg fail code=" + code);
+                }
+            };
+            nsd.registerService(info, 1, mAirplayListener); // 1 = PROTOCOL_TCP
             return true;
-        } catch (ClassNotFoundException e) {
-            Log.w(TAG, "jmdns not available — iPhone 只能手动输入 IP");
-            return false;
         } catch (Throwable t) {
             Log.w(TAG, "registerAirplayMdns failed", t);
             return false;
@@ -176,22 +192,35 @@ public class AirPlayHttpServer {
     /** ★ 公共：注册 _raop._tcp，指向原生 RAOP RTSP 端口 */
     public boolean registerRaopMdns(int raopPort) {
         try {
-            Object jmdns = getOrCreateJmdns();
-            Class<?> serviceInfoClass = Class.forName("javax.jmdns.ServiceInfo");
-            mRaopServiceInfo = serviceInfoClass
-                    .getMethod("create", String.class, String.class, int.class, int.class, int.class, java.util.Map.class)
-                    .invoke(null,
-                            "_raop._tcp.local.",
-                            getDeviceName() + "@" + NetUtils.bytesToHex(getDeviceId()).replace(":", ""),
-                            raopPort,
-                            1, 0,
-                            buildRaopTxt());
-            jmdns.getClass().getMethod("registerService", serviceInfoClass).invoke(jmdns, mRaopServiceInfo);
-            Log.i(TAG, "mDNS _raop._tcp registered on port " + raopPort);
+            NsdManager nsd = getNsdManager();
+            if (nsd == null) { Log.w(TAG, "NsdManager is null!"); return false; }
+            // ★ _raop._tcp 实例名必须是 MAC@设备名（Apple 规范），iOS 靠 @ 前段解析 deviceid
+            String hwAddr = NetUtils.bytesToHex(getDeviceId()).replace(":", "").toLowerCase();
+            NsdServiceInfo info = new NsdServiceInfo();
+            info.setServiceName(hwAddr + "@" + getDeviceName());
+            info.setServiceType("_raop._tcp.");
+            info.setPort(raopPort);
+            for (java.util.Map.Entry<String, String> e : buildRaopTxt().entrySet()) {
+                info.setAttribute(e.getKey(), e.getValue());
+            }
+            mRaopListener = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo i) {
+                    Log.i(TAG, "✅ NsdManager _raop._tcp registered port=" + raopPort);
+                    mRaopRegistered = true;
+                }
+                @Override public void onRegistrationFailed(NsdServiceInfo i, int code) {
+                    Log.e(TAG, "❌ NsdManager _raop._tcp failed code=" + code);
+                }
+                @Override public void onServiceUnregistered(NsdServiceInfo i) {
+                    Log.i(TAG, "NsdManager _raop._tcp unregistered");
+                    mRaopRegistered = false;
+                }
+                @Override public void onUnregistrationFailed(NsdServiceInfo i, int code) {
+                    Log.w(TAG, "NsdManager _raop._tcp unreg fail code=" + code);
+                }
+            };
+            nsd.registerService(info, 1, mRaopListener); // 1 = PROTOCOL_TCP
             return true;
-        } catch (ClassNotFoundException e) {
-            Log.w(TAG, "jmdns not available for _raop._tcp — iPhone 屏幕镜像可能搜不到");
-            return false;
         } catch (Throwable t) {
             Log.w(TAG, "registerRaopMdns failed", t);
             return false;
@@ -199,72 +228,69 @@ public class AirPlayHttpServer {
     }
 
     public synchronized void unregisterAllMdns() {
-        if (mJmdnsInstance == null) return;
-        try {
-            // 先注销两个 service
-            try {
-                if (mAirplayServiceInfo != null) {
-                    mJmdnsInstance.getClass()
-                            .getMethod("unregisterService", Class.forName("javax.jmdns.ServiceInfo"))
-                            .invoke(mJmdnsInstance, mAirplayServiceInfo);
-                }
-                if (mRaopServiceInfo != null) {
-                    mJmdnsInstance.getClass()
-                            .getMethod("unregisterService", Class.forName("javax.jmdns.ServiceInfo"))
-                            .invoke(mJmdnsInstance, mRaopServiceInfo);
-                }
-            } catch (Throwable ignore) {}
-            // 再关整个 JmDNS
-            mJmdnsInstance.getClass().getMethod("close").invoke(mJmdnsInstance);
-        } catch (Throwable t) { /* ignore */ }
-        mJmdnsInstance = null;
-        mAirplayServiceInfo = null;
-        mRaopServiceInfo = null;
+        if (mNsdManager == null) return;
+        if (mAirplayListener != null) {
+            try { mNsdManager.unregisterService(mAirplayListener); } catch (Throwable ignore) {}
+            mAirplayListener = null; mAirplayRegistered = false;
+        }
+        if (mRaopListener != null) {
+            try { mNsdManager.unregisterService(mRaopListener); } catch (Throwable ignore) {}
+            mRaopListener = null; mRaopRegistered = false;
+        }
+        Log.i(TAG, "All mDNS services unregistered via NsdManager");
     }
 
-    // ============ TXT 记录构建（严格对齐原生 dnssd.c 的标准字段！） ============
+    public synchronized boolean isAnyMdnsRegistered() {
+        return mAirplayRegistered || mRaopRegistered;
+    }
 
-    /** _airplay._tcp TXT —— 对齐原生 dnssd.c */
+    // ============ TXT 记录构建（严格对齐 Shairport TV） ============
+
+    /** _airplay._tcp TXT —— 严格对齐同机型正常工作的投屏 App */
     private java.util.Map<String, String> buildAirplayTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
-        txt.put("deviceid",  NetUtils.bytesToHex(getDeviceId()).replace(":", "").toUpperCase());
-        // ★ 必须和原生层一致 —— iOS 靠这个判断支持 AirPlay 2 / 屏幕镜像
-        txt.put("features",  "0x5A7FFFF7,0x1E");
-        txt.put("srcvers",   "1.0.0");
-        txt.put("model",     "AppleTV2,1");   // ★ iOS 认这个型号
-        txt.put("pw",        "false");
+        // ★ deviceid 必须小写 + 冒号，iOS 靠它和 _raop 条目交叉关联
+        txt.put("deviceid",  NetUtils.bytesToHex(getDeviceId()).toLowerCase());
+        txt.put("features",  FEATURES_TXT);
+        txt.put("srcvers",   "220.68");
+        txt.put("vv",        "2");
+        txt.put("model",     "AppleTV3,1");
+        txt.put("flags",     "0x4");
+        txt.put("pw",        "0");
+        txt.put("acl",       "0");
+        txt.put("rsf",       "0");
+        txt.put("gcgl",      "0");
+        txt.put("protovers", "1.1");
+        txt.put("vn",        "65537");
+        txt.put("pi",        "2e388006-13ba-4041-9a67-25dd4a43d536");
         txt.put("pk",        "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
-        txt.put("pi",        "2e388006-13ba-4041-9a67-25dd4a43d536");  // ★ iOS 要这个 pairing id
-        txt.put("rhd",       "1");
         return txt;
     }
 
     /**
-     * _raop._tcp TXT —— 严格对齐 Shairport（iOS 肯定能发现的开源 AirPlay server）
-     * 字段完全照抄 dns-sd -L c1d3f2d4dc41@TV 的结果
+     * _raop._tcp TXT —— 严格对齐同机型正常工作的投屏 App
+     * ★ 不能出现 sm=false（明确声明不支持镜像，iOS 会直接过滤）
      */
     private java.util.Map<String, String> buildRaopTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
         txt.put("txtvers", "1");
         txt.put("ch",      "2");
-        txt.put("cn",      "0,1,3");      // Shairport 用 0,1,3
-        txt.put("et",      "0,3,5");      // ★ 加密类型！Shairport 用这个
-        txt.put("sv",      "false");      // Sender version
-        txt.put("da",      "true");       // Decryption
+        txt.put("cn",      "1,2,3");
+        txt.put("da",      "true");
+        txt.put("et",      "0,3,5");
+        txt.put("vv",      "2");
+        txt.put("ft",      FEATURES_TXT);
+        txt.put("am",      "AppleTV3,1");
+        txt.put("md",      "0,1,2");
+        txt.put("pw",      "false");
         txt.put("sr",      "44100");
         txt.put("ss",      "16");
-        txt.put("pw",      "false");
-        txt.put("vn",      "3");          // ★ 协议版本 3（不是 65537！）
+        txt.put("sv",      "false");
         txt.put("tp",      "UDP");
-        txt.put("md",      "0,1,2");
-        txt.put("vs",      "220.68");     // ★ Shairport 的版本号
-        txt.put("sm",      "false");      // ★ supports mirroring
-        txt.put("ek",      "1");          // ★ encryption key
-        txt.put("sf",      "0x4");
-        txt.put("am",      "Shairport,1"); // ★ 和 Shairport 一样的型号
-        // Shairport 的 pk — 随便一个，iOS 可能不校验
-        txt.put("pk",      "0e6b35345409a4fa1c87f2a473ea9f9031864927b0b3ffd5cb80494a5f493954");
-        // ★ 注意：没有 ft、pi、vv — Shairport 就没这些字段！
+        txt.put("sf",      "0x44");
+        txt.put("vs",      "220.68");
+        txt.put("vn",      "65537");
+        txt.put("pk",      "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
         return txt;
     }
 }

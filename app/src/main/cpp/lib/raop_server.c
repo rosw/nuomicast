@@ -84,7 +84,8 @@ struct raop_server_s {
 };
 
 raop_server_t*
-raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callback video_callback)
+raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callback video_callback,
+                 play_url_callback play_callback)
 {
     raop_server_t* raop_server;
     raop_server = (raop_server_t* ) calloc(1, sizeof(raop_server_t));
@@ -99,6 +100,7 @@ raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callb
     raop_cbs.audio_destroy = audio_destroy;
     raop_cbs.audio_set_volume = audio_set_volume;
     raop_cbs.video_process = video_callback;
+    raop_cbs.play_process = play_callback;
     raop_server->raop = raop_init(10, &raop_cbs);
     if (raop_server->raop == NULL) {
         LOGE("raop = NULL");
@@ -125,6 +127,8 @@ raop_server_start(raop_server_t* raop_server, const char* device_name, char* hw_
     unsigned short port = 0;
     raop_start(raop_server->raop, &port);
     raop_set_port(raop_server->raop, port);
+    /* 记住真实设备名：/info 应答里的 name 要用它，否则 iOS 连上后显示 AppleTV */
+    raop_set_device_name(raop_server->raop, device_name);
     int error;
     raop_server->dnssd = dnssd_init(device_name, hw_addr, hw_addr_len, &error);
     if (raop_server->dnssd == NULL) {

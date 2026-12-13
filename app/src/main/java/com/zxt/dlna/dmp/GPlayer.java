@@ -179,6 +179,7 @@ public class GPlayer extends Activity implements
             mRaopServer.setOnConnectListener(new RaopServer.OnConnectListener() {
                 @Override public void onMirroringConnected() {
                     runOnUiThread(() -> {
+                        applyMirrorAspect();
                         android.widget.Toast.makeText(GPlayer.this,
                                 "AirPlay 屏幕镜像已连接",
                                 android.widget.Toast.LENGTH_SHORT).show();
@@ -195,6 +196,8 @@ public class GPlayer extends Activity implements
             });
             Log.i(LOGTAG, "RaopServer attached, port=" + mRaopServer.getPort()
                     + ", serverStarted=" + mRaopServer.isStarted());
+            // 首帧可能在本 Activity 起来之前就到了，这里补一次比例调整
+            applyMirrorAspect();
 
         // ★ AirPlay Video 模式 —— iPhone 发 URL，我们 PlayerEngine 拉（和 DLNA 同构）
         } else if (AirPlayService.ACTION_AIRPLAY_VIDEO.equals(action)) {
@@ -204,6 +207,37 @@ public class GPlayer extends Activity implements
                 startPlayback(playURI);
             }
         }
+    }
+
+    /**
+     * ★ 按镜像视频的真实分辨率调整 SurfaceView 的显示区域（居中、保持宽高比）。
+     *   老 AMLogic 平台的硬解会忽略 SCALE_TO_FIT，SurfaceView 铺满 16:9 屏幕时
+     *   竖屏镜像（如 500x1080）会被横向拉伸，比例完全不对。
+     */
+    private void applyMirrorAspect() {
+        if (mRaopServer == null) return;
+        int vw = mRaopServer.getVideoWidth();
+        int vh = mRaopServer.getVideoHeight();
+        if (vw <= 0 || vh <= 0) return;
+        android.view.ViewGroup parent = (android.view.ViewGroup) surfaceView.getParent();
+        if (parent == null) return;
+        int pw = parent.getWidth();
+        int ph = parent.getHeight();
+        if (pw <= 0 || ph <= 0) {
+            parent.post(this::applyMirrorAspect);
+            return;
+        }
+        float scale = Math.min((float) pw / vw, (float) ph / vh);
+        int w = Math.round(vw * scale);
+        int h = Math.round(vh * scale);
+        android.widget.FrameLayout.LayoutParams lp =
+                (android.widget.FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp.width == w && lp.height == h) return;
+        lp.width = w;
+        lp.height = h;
+        lp.gravity = android.view.Gravity.CENTER;
+        surfaceView.setLayoutParams(lp);
+        Log.i(LOGTAG, "mirror aspect: video=" + vw + "x" + vh + " → view=" + w + "x" + h);
     }
 
     @Override

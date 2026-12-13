@@ -59,6 +59,7 @@ public class BaseApplication extends Application {
 	private static String hostName;
 
 	private WifiManager.MulticastLock multicastLock;
+	private static com.zxt.dlna.dmr.SsdpResponder ssdpResponder;
 
 	@Override
 	public void onCreate() {
@@ -109,6 +110,7 @@ public class BaseApplication extends Application {
 							Log.i("NuomiCast", "MediaRenderer registered, friendlyName=" + fn);
 							SimpleLogger.log(BaseApplication.this, SimpleLogger.INFO, "DLNA",
 									"MediaRenderer 已注册: " + fn);
+							startSsdpResponder();
 						} catch (Throwable t) {
 							Log.e("NuomiCast", "MediaRenderer register failed", t);
 						}
@@ -133,11 +135,43 @@ public class BaseApplication extends Application {
 				@Override
 				public void onServiceDisconnected(ComponentName name) {
 					upnpService = null;
+					if (ssdpResponder != null) {
+						ssdpResponder.stop();
+						ssdpResponder = null;
+					}
 					Log.w("NuomiCast", "UPnP Service disconnected");
 				}
 			}, Context.BIND_AUTO_CREATE);
 		} catch (Throwable t) {
 			Log.e("NuomiCast", "initCling failed", t);
+		}
+	}
+
+	/**
+	 * 启动自建 SSDP 响应器 —— 乐播独占 1900 时 Cling 绑不上，靠它保证仍可被发现
+	 * 延迟 800ms 等 Cling Registry 给本地设备分配 descriptorURL
+	 */
+	private static void startSsdpResponder() {
+		try {
+			if (mContext == null || mediaRenderer == null) return;
+			if (ssdpResponder != null) {
+				ssdpResponder.stop();
+				ssdpResponder = null;
+			}
+			final org.fourthline.cling.model.meta.Device<?, ?, ?> dev = mediaRenderer.getDevice();
+			new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						ssdpResponder = new com.zxt.dlna.dmr.SsdpResponder(mContext, upnpService, dev);
+						ssdpResponder.start();
+					} catch (Throwable t) {
+						Log.e("NuomiCast", "startSsdpResponder failed", t);
+					}
+				}
+			}, 800);
+		} catch (Throwable t) {
+			Log.e("NuomiCast", "startSsdpResponder failed", t);
 		}
 	}
 
@@ -177,6 +211,10 @@ public class BaseApplication extends Application {
 				Log.i("NuomiCast", "MediaRenderer 重启完成, friendlyName=" + newName);
 				SimpleLogger.log(ctx, SimpleLogger.INFO, "DLNA", "MediaRenderer 重启: " + newName);
 				upnpService.getControlPoint().search();
+				startSsdpResponder();
+			} else if (ssdpResponder != null) {
+				ssdpResponder.stop();
+				ssdpResponder = null;
 			}
 		} catch (Throwable t) {
 			Log.e("NuomiCast", "restartMediaRenderer failed", t);

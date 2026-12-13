@@ -108,15 +108,31 @@ public class IjkPlayerEngine implements PlayerEngine {
             // ★ 关键：mPlayer 刚创建完就绑 Surface（如果之前 setDisplay 已被调用）
             applyPendingDisplay();
 
-            // 性能优化：低延迟 + 硬解优先 + 不缓冲过多
+            // ★ 硬解优化：强制所有视频编码尝试硬解（包括 HEVC/MPEG4/MPEG2）
+            // S905X 硬解器: OMX.amlogic.avc.decoder.awesome + hevc.decoder.awesome
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1);
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg4", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg2", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1);
+            // ★ 软解兜底：硬解失败再走 FFmpeg，减少 CPU 负载
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48);
+            // ★ 直播 HLS 容错：切片加载失败自动恢复 + 断线重连
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "hls-live-recoverable-loading", 1);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "hls_max_cache", 5);        // 只缓存 5 个切片（直播不要大缓存）
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "hls_persistent_http", 1);   // 保持 HTTP 连接
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect", 1);             // 断线重连
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", 3);    // 最大重连延迟 3s
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max-buffer-size", 1024 * 1024);
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "min-frames", 60);
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0);
             mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "http-detect-range-support", 0);
-            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48);
+            // ★ 直播快速起播：减少 probesize 和 analyzeduration
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 1024 * 10);
+            mPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 200 * 1000);  // 0.2s
 
             // 事件回调
             mPlayer.setOnPreparedListener(new IMediaPlayer.OnPreparedListener() {

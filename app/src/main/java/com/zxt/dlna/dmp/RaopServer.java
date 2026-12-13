@@ -87,7 +87,35 @@ public class RaopServer implements SurfaceHolder.Callback {
 
     // ============ 成员 ============
 
-    private VideoPlayer mVideoPlayer;
+    /** volatile：native 回调线程读，主线程（surfaceChanged）写 */
+    private volatile VideoPlayer mVideoPlayer;
+
+    // ★ iOS 的 SPS/PPS 只在镜像开始时发一次：如果那一刻 Surface 还没 ready，
+    //   VideoPlayer 拿不到 csd-0/csd-1 就永远配不出 MediaCodec（黑屏），所以这里缓存补发
+    private byte[] mCachedSpsPps;
+    private int mCachedSpsWidth;
+    private int mCachedSpsHeight;
+    private long mCachedSpsPts;
+    private int mVideoPacketCount = 0;
+
+    /** 镜像视频的真实分辨率（SurfaceView 按它来调整显示比例） */
+    private volatile int mVideoWidth = 0;
+    private volatile int mVideoHeight = 0;
+
+    public int getVideoWidth() { return mVideoWidth; }
+    public int getVideoHeight() { return mVideoHeight; }
+
+    // ★ GOP 缓存：从最近一个 IDR 开始到当前的所有视频包
+    //   iOS 屏幕镜像的关键帧(IDR)只在镜像开始时发一次，解码器一旦重建
+    //   （GPlayer 调整 SurfaceView 宽高比会再触发一次 surfaceChanged），
+    //   新解码器只收到 P 帧就永远解不出画面 —— 表现为黑屏
+    private static final int MAX_GOP_FRAMES = 900;
+    private static final long MAX_GOP_BYTES = 8L * 1024 * 1024;
+    private final java.util.ArrayDeque<NALPacket> mGopFrames = new java.util.ArrayDeque<>();
+    private long mGopBytes = 0;
+
+    /** 当前 VideoPlayer 绑定的 SurfaceHolder —— 同一个就只改尺寸，不要重建解码器 */
+    private SurfaceHolder mPlayerHolder;
     private AudioPlayer mAudioPlayer;
     private SurfaceView mSurfaceView;
     private boolean mOwnSurfaceView = false;
@@ -146,6 +174,7 @@ public class RaopServer implements SurfaceHolder.Callback {
             mVideoPlayer.stopPlay();
             mVideoPlayer = null;
         }
+        mPlayerHolder = null;
         if (mAudioPlayer != null) {
             mAudioPlayer.stopPlay();
             mAudioPlayer = new AudioPlayer();  // 重建空的，下次 attachSurface 时 audio_process 能用
@@ -159,6 +188,36 @@ public class RaopServer implements SurfaceHolder.Callback {
                                 long dts, long pts, int width, int height) {
         if (mStopped) return;
 
+        if (width > 0 && height > 0) {
+            mVideoWidth = width;
+            mVideoHeight = height;
+        }
+
+        // ★ 缓存 SPS/PPS，等 Surface/VideoPlayer 就绪后补发
+        if (nal != null && nal.length > 4 && (nal[4] & 0x1F) == 7) {
+            boolean resChanged = (width != mCachedSpsWidth || height != mCachedSpsHeight);
+            mCachedSpsPps = nal;
+            mCachedSpsWidth = width;
+            mCachedSpsHeight = height;
+            mCachedSpsPts = pts;
+            Log.i(TAG, "cache SPS/PPS len=" + nal.length + " size=" + width + "x" + height);
+            // ★ 真的换分辨率（如手机旋转）时，旧分辨率的 GOP 已无法解码，直接清掉
+            if (resChanged) {
+                synchronized (mGopFrames) {
+                    mGopFrames.clear();
+                    mGopBytes = 0;
+                }
+                Log.i(TAG, "分辨率变化 → 清空 GOP 缓存，等新分辨率的关键帧");
+            }
+        }
+
+        mVideoPacketCount++;
+        if (mVideoPacketCount == 1 || mVideoPacketCount % 30 == 0) {
+            Log.i(TAG, "onRecvVideoData #" + mVideoPacketCount + " nalType=" + nalType
+                    + " len=" + (nal == null ? -1 : nal.length)
+                    + " player=" + (mVideoPlayer != null));
+        }
+
         // ★ 第一帧到达 → 通知连接 + 如果没 Activity 则发 Intent 拉起 GPlayer Mirroring
         if (!mMirroringNotified) {
             mMirroringNotified = true;
@@ -169,9 +228,13 @@ public class RaopServer implements SurfaceHolder.Callback {
             if (!mFirstFrameFired && mContext != null && mFirstFrameIntentAction != null) {
                 mFirstFrameFired = true;
                 try {
-                    android.content.Intent intent = new android.content.Intent(mFirstFrameIntentAction);
+                    // ★ 必须显式指定 GPlayer —— 隐式 action 在 manifest 里没有 intent-filter，
+                    //   会抛 ActivityNotFoundException 导致镜像第一帧拉不起界面
+                    android.content.Intent intent = new android.content.Intent(mContext, GPlayer.class);
+                    intent.setAction(mFirstFrameIntentAction);
                     intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     mContext.startActivity(intent);
                     Log.i(TAG, "First frame → launched GPlayer");
                 } catch (Throwable t) {
@@ -180,13 +243,32 @@ public class RaopServer implements SurfaceHolder.Callback {
             }
         }
 
+        NALPacket p = new NALPacket();
+        p.nalData = nal;
+        p.nalType = nalType;
+        p.pts = pts;
+        p.width = width;
+        p.height = height;
+
+        // ★ 维护 GOP：新 IDR 到来就重置缓存，否则追加。任何新建的 VideoPlayer
+        //   都靠这份缓存从头回放，才能在不重发关键帧的情况下继续出画面
+        boolean isIdr = (nal != null && nal.length > 4 && (nal[4] & 0x1F) == 5);
+        boolean isSpsPps = (nal != null && nal.length > 4 && (nal[4] & 0x1F) == 7);
+        if (!isSpsPps) {
+            synchronized (mGopFrames) {
+                if (isIdr) {
+                    mGopFrames.clear();
+                    mGopBytes = 0;
+                }
+                // 超出上限后不再追加，保住这份从 IDR 起的连续码流
+                if (mGopBytes <= MAX_GOP_BYTES && mGopFrames.size() < MAX_GOP_FRAMES) {
+                    mGopFrames.addLast(p);
+                    mGopBytes += (nal == null ? 0 : nal.length);
+                }
+            }
+        }
+
         if (mVideoPlayer != null) {
-            NALPacket p = new NALPacket();
-            p.nalData = nal;
-            p.nalType = nalType;
-            p.pts = pts;
-            p.width = width;
-            p.height = height;
             mVideoPlayer.addPacker(p);
         }
     }
@@ -199,6 +281,28 @@ public class RaopServer implements SurfaceHolder.Callback {
         mAudioPlayer.addPacker(p);
     }
 
+    /** ★ native POST /play 回调 —— AirPlay Video（应用内投视频）直接交给 GPlayer 拉 URL */
+    public void onAirPlayPlay(String contentLocation, float startPosition) {
+        Log.i(TAG, "onAirPlayPlay: " + contentLocation + ", startPos=" + startPosition);
+        if (mContext == null || contentLocation == null) {
+            Log.w(TAG, "onAirPlayPlay ignored — context/url null");
+            return;
+        }
+        try {
+            android.content.Intent intent = new android.content.Intent(mContext, GPlayer.class);
+            intent.setAction(AirPlayService.ACTION_AIRPLAY_VIDEO);
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            intent.putExtra("playURI", contentLocation);
+            intent.putExtra("airplay_start_pos", startPosition);
+            mContext.startActivity(intent);
+            Log.i(TAG, "AirPlay Video → GPlayer launched");
+        } catch (Throwable t) {
+            Log.e(TAG, "onAirPlayPlay failed to launch GPlayer", t);
+        }
+    }
+
     // ============ Surface 生命周期 ============
 
     @Override
@@ -208,12 +312,47 @@ public class RaopServer implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        // ★ 同一个 Surface 只是 View 尺寸变了（GPlayer 调整镜像宽高比会触发），
+        //   绝不能重建解码器 —— 重建后 iOS 不会再发关键帧，画面直接黑屏
+        if (mVideoPlayer != null && holder == mPlayerHolder) {
+            Log.i(TAG, "surfaceChanged " + width + "x" + height + " → same surface, keep VideoPlayer");
+            return;
+        }
         Log.i(TAG, "surfaceChanged → create VideoPlayer, surface=" + holder.getSurface());
         if (mVideoPlayer != null) {
             mVideoPlayer.stopPlay();
             mVideoPlayer = null;
         }
-        mVideoPlayer = new VideoPlayer(holder.getSurface());
+        mPlayerHolder = holder;
+        VideoPlayer player = new VideoPlayer(holder.getSurface());
+
+        // ★ 补发缓存的 SPS/PPS：否则 VideoPlayer 永远不 configure MediaCodec → 黑屏
+        if (mCachedSpsPps != null) {
+            Log.i(TAG, "surfaceChanged → replay cached SPS/PPS len=" + mCachedSpsPps.length
+                    + " size=" + mCachedSpsWidth + "x" + mCachedSpsHeight);
+            NALPacket p = new NALPacket();
+            p.nalData = mCachedSpsPps;
+            p.nalType = 7;
+            p.pts = mCachedSpsPts;
+            p.width = mCachedSpsWidth;
+            p.height = mCachedSpsHeight;
+            player.addPacker(p);
+        }
+
+        // ★ 再把 GOP（从最近 IDR 起的整段码流）按顺序回放：
+        //   关键帧不能丢，否则解码器只收到 P 帧永远不出画面。
+        //   回放期间持有 GOP 锁，保证原生线程不会把新帧插到关键帧前面
+        int replayed = 0;
+        synchronized (mGopFrames) {
+            for (NALPacket f : mGopFrames) {
+                player.addPacker(f);
+                replayed++;
+            }
+            mVideoPlayer = player;
+        }
+        if (replayed > 0) {
+            Log.i(TAG, "surfaceChanged → replayed " + replayed + " video packets from GOP");
+        }
     }
 
     @Override
@@ -223,6 +362,7 @@ public class RaopServer implements SurfaceHolder.Callback {
             mVideoPlayer.stopPlay();
             mVideoPlayer = null;
         }
+        mPlayerHolder = null;
     }
 
     // ============ 完整停止 ============

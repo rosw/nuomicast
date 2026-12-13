@@ -74,6 +74,9 @@ struct raop_rtp_mirror_s {
     // client ntp port
     unsigned short mirror_timing_rport;
     unsigned short mirror_timing_lport;
+
+    /* 这条镜像流到底有没有加密：-1 未判定，1 加密，2 明文 */
+    int stream_encrypted;
 };
 
 static int
@@ -132,6 +135,7 @@ raop_rtp_mirror_t *raop_rtp_mirror_init(logger_t *logger, raop_callbacks_t *call
     raop_rtp_mirror->running = 0;
     raop_rtp_mirror->joined = 1;
     raop_rtp_mirror->flush = NO_FLUSH;
+    raop_rtp_mirror->stream_encrypted = -1;
 
     MUTEX_CREATE(raop_rtp_mirror->run_mutex);
     MUTEX_CREATE(raop_rtp_mirror->time_mutex);
@@ -223,6 +227,34 @@ raop_rtp_mirror_thread_time(void *arg)
 /**
  * 镜像
  */
+/* 从镜像 TCP 流里读满 size 字节，避免 recv 返回 -1 时 readstart 倒退造成死循环 */
+static int
+mirror_recv_exact(int fd, unsigned char *buf, int size)
+{
+    int got = 0;
+    while (got < size) {
+        int r = recv(fd, buf + got, size - got, 0);
+        if (r <= 0) {
+            return -1;
+        }
+        got += r;
+    }
+    return 0;
+}
+
+static void
+mirror_log_hex(logger_t *logger, const char *tag, const unsigned char *buf, int len)
+{
+    char hex[3 * 32 + 1];
+    int n = len > 32 ? 32 : len;
+    int i;
+    for (i = 0; i < n; i++) {
+        sprintf(hex + i * 3, "%02x ", buf[i]);
+    }
+    hex[n * 3] = '\0';
+    logger_log(logger, LOGGER_INFO, "%s: %s", tag, hex);
+}
+
 static THREAD_RETVAL
 raop_rtp_mirror_thread(void *arg)
 {
@@ -231,6 +263,11 @@ raop_rtp_mirror_thread(void *arg)
     unsigned char packet[128];
     memset(packet, 0 , 128);
     unsigned int readstart = 0;
+    /* 统计：判断 iPhone 到底有没有在推视频、推了多少 */
+    static unsigned long s_frames = 0;
+    static unsigned long s_bytes = 0;
+    static unsigned long s_bad_nal = 0;
+    static unsigned long s_pkts = 0;
 //    uint64_t pts_base = 0;
     uint64_t pts = 0;
     assert(raop_rtp_mirror);
@@ -285,20 +322,21 @@ raop_rtp_mirror_thread(void *arg)
             if (stream_fd == -1) {
                 /* FIXME: Error happened */
                 logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in accept %d %s", errno, strerror(errno));
-                break;
+                goto stream_error;
             }
+            s_frames = 0;
+            s_bytes = 0;
+            s_bad_nal = 0;
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Mirroring data stream connected, fd = %d", stream_fd);
         }
         if (stream_fd != -1 && FD_ISSET(stream_fd, &rfds)) {
             /* packetlen初始0 */
             ret = recv(stream_fd, packet + readstart, 4 - readstart, 0);
-            if (ret == 0) {
-                /* TCP socket closed */
-                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed");
-                break;
-            } else if (ret == -1) {
-                /* FIXME: Error happened */
-                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in recv");
-                break;
+            if (ret <= 0) {
+                /* iOS 断开镜像数据流：关掉这条连接后继续等待下一次连接，
+                   不能 break 退出线程 —— 否则 iPhone 重连的数据会一直堆在 accept 队列里没人读 */
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed/error, ret = %d", ret);
+                goto stream_error;
             }
             readstart += ret;
             if (readstart < 4) {
@@ -319,6 +357,22 @@ raop_rtp_mirror_thread(void *arg)
                 short payloadtype = (short) (byteutils_get_short(packet, 4) & 0xff);
                 short payloadoption = byteutils_get_short(packet, 6);
 
+                /* 非法长度直接丢弃整条连接，避免 malloc(-1) 之类的崩溃 */
+                if (payloadsize <= 0 || payloadsize > (16 * 1024 * 1024)) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "mirror bad payloadsize = %d, payloadtype = %d", payloadsize, payloadtype);
+                    goto stream_error;
+                }
+
+                /* ★ 前 12 个包打印头信息，确认 iOS 发的是什么类型/多大 */
+                s_pkts++;
+                if (s_pkts <= 12) {
+                    mirror_log_hex(raop_rtp_mirror->logger, "mirror hdr", packet, 16);
+                    logger_log(raop_rtp_mirror->logger, LOGGER_INFO,
+                               "mirror pkt #%lu type = %d option = %d payloadsize = %d",
+                               s_pkts, payloadtype, payloadoption, payloadsize);
+                }
+
                 /* 处理内容数据 */
                 if (payloadtype == 0) {
                     uint64_t payloadntp = byteutils_get_long(packet, 8);
@@ -335,33 +389,88 @@ raop_rtp_mirror_thread(void *arg)
                     /* 这里是加密的数据 */
                     unsigned char* payload_in = malloc(payloadsize);
                     unsigned char* payload = malloc(payloadsize);
+                    if (payload_in == NULL || payload == NULL) {
+                        free(payload_in);
+                        free(payload);
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "mirror video malloc failed, size = %d", payloadsize);
+                        goto stream_error;
+                    }
                     readstart = 0;
-                    do {
+                    while (readstart < payloadsize) {
                         /* payload数据 */
                         ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
+                        if (ret <= 0) {
+                            logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "mirror video recv failed, ret = %d", ret);
+                            free(payload_in);
+                            free(payload);
+                            goto stream_error;
+                        }
                         readstart = readstart + ret;
-                    } while (readstart < payloadsize);
+                    }
                     /*logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "readstart = %d", readstart); */
 #ifdef DUMP_H264
                     fwrite(payload_in, payloadsize, 1, file_source);
                     fwrite(&readstart, sizeof(readstart), 1, file_len);
 #endif
                     /* 解密数据 */
-                    mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload_in, payload, payloadsize);
+                    int log_this_frame = (s_frames < 2);
+                    if (log_this_frame) {
+                        mirror_log_hex(raop_rtp_mirror->logger, "mirror raw  ", payload_in, 24);
+                    }
+                    if (raop_rtp_mirror->stream_encrypted < 0) {
+                        /* ★ 判定这条流是否加密：明文的话前 4 字节是合法的 NAL 长度，
+                           且第 5 字节是合法 NAL 类型；有些场景 iOS 不加密就直接发，
+                           此时再做 AES 解密只会把数据解成乱码。 */
+                        unsigned int first_len = ((unsigned int) payload_in[0] << 24) | ((unsigned int) payload_in[1] << 16)
+                                               | ((unsigned int) payload_in[2] << 8) | (unsigned int) payload_in[3];
+                        int nal_type = payloadsize > 4 ? (payload_in[4] & 0x1f) : 0;
+                        int plain = (first_len > 0 && first_len <= (unsigned int) (payloadsize - 4)
+                                     && nal_type >= 1 && nal_type <= 12);
+                        raop_rtp_mirror->stream_encrypted = plain ? 2 : 1;
+                        logger_log(raop_rtp_mirror->logger, LOGGER_INFO,
+                                   "mirror stream %s (first_len = %u, nal_type = %d)",
+                                   plain ? "PLAINTEXT" : "ENCRYPTED", first_len, nal_type);
+                    }
+                    if (raop_rtp_mirror->stream_encrypted == 2) {
+                        memcpy(payload, payload_in, payloadsize);
+                    } else {
+                        mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload_in, payload, payloadsize);
+                    }
+                    if (log_this_frame) {
+                        mirror_log_hex(raop_rtp_mirror->logger, "mirror plain", payload, 24);
+                    }
                     int nalu_size = 0;
                     int nalu_num = 0;
-                    while (nalu_size < payloadsize) {
+                    while (nalu_size + 4 <= payloadsize) {
                         int nc_len = (payload[nalu_size + 0] << 24) | (payload[nalu_size + 1] << 16) | (payload[nalu_size + 2] << 8) | (payload[nalu_size + 3]);
-                        if (nc_len > 0) {
-                            payload[nalu_size + 0] = 0;
-                            payload[nalu_size + 1] = 0;
-                            payload[nalu_size + 2] = 0;
-                            payload[nalu_size + 3] = 1;
-                            //int nalutype = payload[4] & 0x1f;
-                            //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalutype = %d", nalutype);
-                            nalu_size += nc_len + 4;
-                            nalu_num++;
+                        /* ★ nc_len 为 0/负数（尾部填充或解密异常）时必须退出，
+                           否则 nalu_size 不前进 → 死循环把镜像线程彻底卡死（画面黑屏） */
+                        if (nc_len <= 0 || nalu_size + 4 + nc_len > payloadsize) {
+                            s_bad_nal++;
+                            if (s_bad_nal <= 3) {
+                                logger_log(raop_rtp_mirror->logger, LOGGER_INFO,
+                                           "mirror nalu scan stop: nc_len = %d, offset = %d, payloadsize = %d, nalu_num = %d",
+                                           nc_len, nalu_size, payloadsize, nalu_num);
+                            }
+                            break;
                         }
+                        payload[nalu_size + 0] = 0;
+                        payload[nalu_size + 1] = 0;
+                        payload[nalu_size + 2] = 0;
+                        payload[nalu_size + 3] = 1;
+                        nalu_size += nc_len + 4;
+                        nalu_num++;
+                    }
+                    if (nalu_num == 0) {
+                        /* 一个完整 NAL 都没解析出来，这一帧没有意义，直接丢掉 */
+                        if (s_bad_nal <= 3) {
+                            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "mirror drop frame, no nalu parsed, payloadsize = %d", payloadsize);
+                        }
+                        free(payload_in);
+                        free(payload);
+                        readstart = 0;
+                        memset(packet, 0, 128);
+                        continue;
                     }
                     //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalu_size = %d, payloadsize = %d nalu_num = %d", nalu_size, payloadsize, nalu_num);
 
@@ -376,6 +485,13 @@ raop_rtp_mirror_thread(void *arg)
                     h264_data.pts = pts;
                     raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, &h264_data);
                     free(payload_in);
+                    s_frames++;
+                    s_bytes += payloadsize;
+                    if ((s_frames % 30) == 1) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_INFO,
+                                   "mirror video frame #%lu, size = %d, nalu = %d, total = %lu bytes, bad_nal = %lu",
+                                   s_frames, payloadsize, nalu_num, s_bytes, s_bad_nal);
+                    }
                 } else if ((payloadtype & 255) == 1) {
                     float width_source = byteutils_get_float(packet, 40);
                     float height_source = byteutils_get_float(packet, 44);
@@ -395,12 +511,10 @@ raop_rtp_mirror_thread(void *arg)
 
                     /* sps_pps 这块数据是没有加密的 */
                     unsigned char *payload = malloc(payloadsize);
-                    readstart = 0;
-                    do {
-                        /* payload数据 */
-                        ret = recv(stream_fd, payload + readstart, payloadsize - readstart, 0);
-                        readstart = readstart + ret;
-                    } while (readstart < payloadsize);
+                    if (payload == NULL || mirror_recv_exact(stream_fd, payload, payloadsize) < 0) {
+                        free(payload);
+                        goto stream_error;
+                    }
                     h264codec_t h264;
                     h264.version = payload[0];
                     h264.profile_high = payload[1];
@@ -449,33 +563,56 @@ raop_rtp_mirror_thread(void *arg)
                     readstart = 0;
                     if (payloadsize > 0) {
                         unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
+                        if (payload_in == NULL) {
+                            goto stream_error;
+                        }
+                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                            free(payload_in);
+                            goto stream_error;
+                        }
+                        free(payload_in);
                     }
                 } else if (payloadtype == (short) 4) {
                     readstart = 0;
                     if (payloadsize > 0) {
                         unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
+                        if (payload_in == NULL) {
+                            goto stream_error;
+                        }
+                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                            free(payload_in);
+                            goto stream_error;
+                        }
+                        free(payload_in);
                     }
                 } else {
                     readstart = 0;
                     if (payloadsize > 0) {
                         unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
+                        if (payload_in == NULL) {
+                            goto stream_error;
+                        }
+                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                            free(payload_in);
+                            goto stream_error;
+                        }
+                        free(payload_in);
                     }
                 }
             }
             memset(packet, 0 , 128);
             readstart = 0;
+            continue;
+
+        stream_error:
+            /* 这条镜像流断了：关掉它，回到 select 继续等 iPhone 重连 */
+            if (stream_fd != -1) {
+                closesocket(stream_fd);
+                stream_fd = -1;
+            }
+            memset(packet, 0, 128);
+            readstart = 0;
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "mirror stream reset, waiting for reconnect");
         }
     }
 
