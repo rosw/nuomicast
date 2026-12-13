@@ -99,15 +99,20 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
     // ============ Native RAOP Mirroring Server ============
 
     private void startNativeRaop() {
-        String deviceName = SettingActivity.getRenderName(this);
-        byte[] mac = NetUtils.getLocalMacAddress2();
-        mRaopServer = new RaopServer(null);
-        boolean ok = mRaopServer.startServer(this, deviceName, mac, 7000,
-                ACTION_AIRPLAY, null);
-        Log.i(TAG, "Native RaopServer started=" + ok
-                + ", port=" + mRaopServer.getPort()
-                + ", deviceName=" + deviceName
-                + ", mac=" + NetUtils.bytesToHex(mac));
+        try {
+            String deviceName = SettingActivity.getRenderName(this);
+            byte[] mac = NetUtils.getLocalMacAddress2();
+            mRaopServer = new RaopServer(null);
+            boolean ok = mRaopServer.startServer(this, deviceName, mac, 7000,
+                    ACTION_AIRPLAY, null);
+            Log.i(TAG, "Native RaopServer started=" + ok
+                    + ", port=" + mRaopServer.getPort()
+                    + ", deviceName=" + deviceName
+                    + ", mac=" + NetUtils.bytesToHex(mac));
+        } catch (Throwable t) {
+            Log.e(TAG, "startNativeRaop FAILED — AirPlay mirroring disabled, app continues", t);
+            mRaopServer = null;
+        }
     }
 
     private void stopNativeRaop() {

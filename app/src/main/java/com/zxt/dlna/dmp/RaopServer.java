@@ -35,6 +35,16 @@ public class RaopServer implements SurfaceHolder.Callback {
 
     private static final String TAG = "RaopServer";
 
+    // ★ JNI 动态库加载 —— 必须在任何 native 方法调用前执行
+    static {
+        try {
+            System.loadLibrary("raopserver_android");
+            Log.i(TAG, "libraopserver_android.so loaded OK");
+        } catch (Throwable t) {
+            Log.e(TAG, "libraopserver_android.so load FAILED — AirPlay mirroring disabled", t);
+        }
+    }
+
     // ============ 全局单例 ============
 
     private static RaopServer mInstance;
