@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 按钮文字颜色：未选中白色，选中金色加粗 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true" android:color="#ffd700" />   <!-- 选中金色 -->
+    <item android:state_pressed="true" android:color="#ffffff" />
+    <item android:color="#ffffff" />                                   <!-- 默认白色 -->
+</selector>

@@ -1,25 +1,186 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout android:orientation="vertical" android:id="@+id/layout_control" android:layout_width="fill_parent" android:layout_height="wrap_content"
-  xmlns:android="http://schemas.android.com/apk/res/android"     android:layout_gravity="bottom"
-  android:visibility="visible">
-    <RelativeLayout android:id="@+id/bottom_noticeBar" android:background="#33000000" android:visibility="gone" android:layout_width="fill_parent" android:layout_height="32.0dip">
-        <TextView android:textSize="16.0sp" android:textColor="#ffffffff" android:id="@+id/head_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="19.0dip" android:text="已经为您跳过片头" android:layout_centerVertical="true" />
-        <ImageButton android:id="@+id/skip_set" android:background="@drawable/player_pad_notice_bottom_setting" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="19.0dip" android:layout_toRightOf="@+id/head_text" android:layout_centerVertical="true" />
-        <ImageButton android:id="@+id/close_notice" android:background="@drawable/player_pad_poptop_close" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginRight="19.0dip" android:scaleType="fitXY" android:layout_alignParentRight="true" android:layout_centerVertical="true" />
+<!--
+  底部控制条 — 焦点链：
+    play(左) → seekBar_progress(中) → sound(右1) → seekBar_sound(右2)
+  ↑ UP 回到 topBar_back
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/layout_control"
+    android:layout_width="fill_parent"
+    android:layout_height="wrap_content"
+    android:layout_gravity="bottom"
+    android:orientation="vertical"
+    android:visibility="visible">
+
+    <RelativeLayout
+        android:id="@+id/bottom_noticeBar"
+        android:layout_width="fill_parent"
+        android:layout_height="32.0dip"
+        android:background="#33000000"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/head_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_centerVertical="true"
+            android:layout_marginLeft="19.0dip"
+            android:text="已经为您跳过片头"
+            android:textColor="#ffffffff"
+            android:textSize="16.0sp" />
+
+        <ImageButton
+            android:id="@+id/skip_set"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_centerVertical="true"
+            android:layout_marginLeft="19.0dip"
+            android:layout_toRightOf="@+id/head_text"
+            android:background="@drawable/player_pad_notice_bottom_setting" />
+
+        <ImageButton
+            android:id="@+id/close_notice"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentRight="true"
+            android:layout_centerVertical="true"
+            android:layout_marginRight="19.0dip"
+            android:background="@drawable/player_pad_poptop_close"
+            android:scaleType="fitXY" />
     </RelativeLayout>
-    <RelativeLayout android:id="@+id/bottom_play" android:background="#a52f2f2f" android:layout_width="fill_parent" android:layout_height="wrap_content">
-        <RelativeLayout android:layout_gravity="center_vertical" android:id="@+id/player_layout" android:layout_width="fill_parent" android:layout_height="wrap_content" android:layout_marginLeft="24.0dip" android:layout_marginTop="7.0dip" android:layout_marginRight="24.0dip">
-            <SeekBar android:id="@+id/seekBar_progress" android:layout_width="fill_parent" android:layout_height="wrap_content" android:maxHeight="10.0dip" android:progressDrawable="@drawable/player_pad_seekbar_progress" android:minHeight="10.0dip" android:thumb="@drawable/player_pad_seekbar_silver_normal" android:thumbOffset="8.0dip" android:layout_centerVertical="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" />
+
+    <RelativeLayout
+        android:id="@+id/bottom_play"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:background="#a52f2f2f">
+
+        <RelativeLayout
+            android:id="@+id/player_layout"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="24.0dip"
+            android:layout_marginTop="7.0dip"
+            android:layout_marginRight="24.0dip"
+            android:layout_gravity="center_vertical">
+
+            <!-- ★ 进度 SeekBar —— DOWN 从顶部过来，UP 到 play 按钮 -->
+            <SeekBar
+                android:id="@+id/seekBar_progress"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:background="@drawable/player_seekbar_focus_bg"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:clickable="true"
+                android:maxHeight="10.0dip"
+                android:minHeight="10.0dip"
+                android:nextFocusDown="@id/play"
+                android:nextFocusUp="@id/topBar_back"
+                android:progressDrawable="@drawable/player_pad_seekbar_progress"
+                android:thumb="@drawable/player_pad_seekbar_silver_normal"
+                android:thumbOffset="8.0dip" />
         </RelativeLayout>
-        <TextView android:background="#66606060" android:layout_width="fill_parent" android:layout_height="1.0dip" android:layout_marginTop="38.0dip" />
-        <RelativeLayout android:layout_width="fill_parent" android:layout_height="wrap_content" android:layout_marginTop="40.0dip">
-            <ImageButton android:id="@+id/play" android:background="@drawable/button_pause" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="20.0dip" android:layout_alignParentLeft="true" android:layout_centerVertical="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" />
-            <TextView android:textSize="18.0dip" android:textColor="#ffffffff" android:id="@+id/current_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginLeft="10.0dip" android:text="00:00" android:layout_toRightOf="@+id/play" android:layout_centerVertical="true" />
-            <TextView android:textSize="18.0dip" android:textColor="#ff909090" android:id="@+id/cutOffLine" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text=" / " android:layout_toRightOf="@+id/current_time" android:layout_centerVertical="true" />
-            <TextView android:textSize="18.0dip" android:textColor="#ff909090" android:id="@+id/totle_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="00:00" android:layout_toRightOf="@+id/cutOffLine" android:layout_centerVertical="true" />
-            <ImageButton android:id="@+id/setting" android:background="@drawable/button_setting" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginRight="20.0dip" android:layout_alignParentRight="true" android:layout_centerVertical="true" android:visibility="invisible"  />
-            <SeekBar android:id="@+id/seekBar_sound" android:layout_width="110.0dip" android:layout_height="wrap_content" android:layout_marginRight="15.0dip" android:maxHeight="10.0dip" android:progressDrawable="@drawable/player_pad_seekbar" android:minHeight="10.0dip" android:thumb="@drawable/player_pad_seekbar_silver_normal" android:thumbOffset="8.0dip" android:layout_toLeftOf="@+id/setting" android:layout_centerVertical="true" android:focusable="true" android:focusableInTouchMode="true" />
-            <ImageView android:id="@+id/sound" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginRight="8.0dip" android:src="@drawable/phone_480_sound_on" android:scaleType="fitXY" android:layout_toLeftOf="@+id/seekBar_sound" android:layout_centerVertical="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" />
+
+        <TextView
+            android:layout_width="fill_parent"
+            android:layout_height="1.0dip"
+            android:layout_marginTop="38.0dip"
+            android:background="#66606060" />
+
+        <RelativeLayout
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="40.0dip">
+
+            <!-- ★ 播放/暂停按钮 —— LEFT 到进度条 -->
+            <ImageButton
+                android:id="@+id/play"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_alignParentLeft="true"
+                android:layout_centerVertical="true"
+                android:layout_marginLeft="20.0dip"
+                android:background="@drawable/button_pause"
+                android:contentDescription="@null"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:clickable="true"
+                android:nextFocusUp="@id/seekBar_progress" />
+
+            <TextView
+                android:id="@+id/current_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginLeft="10.0dip"
+                android:layout_toRightOf="@+id/play"
+                android:text="00:00"
+                android:textColor="#ffffffff"
+                android:textSize="18.0dip" />
+
+            <TextView
+                android:id="@+id/cutOffLine"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_toRightOf="@+id/current_time"
+                android:text=" / "
+                android:textColor="#ff909090"
+                android:textSize="18.0dip" />
+
+            <TextView
+                android:id="@+id/totle_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_toRightOf="@+id/cutOffLine"
+                android:text="00:00"
+                android:textColor="#ff909090"
+                android:textSize="18.0dip" />
+
+            <ImageButton
+                android:id="@+id/setting"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_alignParentRight="true"
+                android:layout_centerVertical="true"
+                android:layout_marginRight="20.0dip"
+                android:background="@drawable/button_setting"
+                android:visibility="invisible" />
+
+            <!-- ★ 音量 SeekBar —— LEFT 到静音按钮 -->
+            <SeekBar
+                android:id="@+id/seekBar_sound"
+                android:layout_width="110.0dip"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginRight="15.0dip"
+                android:layout_toLeftOf="@+id/setting"
+                android:background="@drawable/player_seekbar_focus_bg"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:maxHeight="10.0dip"
+                android:minHeight="10.0dip"
+                android:progressDrawable="@drawable/player_pad_seekbar"
+                android:thumb="@drawable/player_pad_seekbar_silver_normal"
+                android:thumbOffset="8.0dip" />
+
+            <!-- ★ 静音按钮 —— LEFT 到音量 SeekBar -->
+            <ImageView
+                android:id="@+id/sound"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginRight="8.0dip"
+                android:layout_toLeftOf="@+id/seekBar_sound"
+                android:background="@drawable/player_btn_focus_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:scaleType="fitXY"
+                android:src="@drawable/phone_480_sound_on" />
         </RelativeLayout>
     </RelativeLayout>
 </LinearLayout>

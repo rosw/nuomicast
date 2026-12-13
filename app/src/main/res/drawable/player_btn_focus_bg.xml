@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 播放器底部 ImageButton / ImageView 焦点高亮：选中时金色圆描边 + 亮背景 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <item android:state_focused="true">
+        <shape android:shape="oval">
+            <solid android:color="#44ffd700" />       <!-- 金色半透明背景 -->
+            <stroke android:width="3dp" android:color="#ffd700" />   <!-- 金色描边 -->
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <solid android:color="#88ff9933" />
+            <stroke android:width="2dp" android:color="#ff9933" />
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+
+    <!-- 默认：透明 -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#00000000" />
+            <size android:width="48dp" android:height="48dp" />
+        </shape>
+    </item>
+
+</selector>

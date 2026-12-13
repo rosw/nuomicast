@@ -9,6 +9,8 @@ import android.os.Message;
 import android.preference.PreferenceManager;
 import android.text.InputType;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -202,5 +204,21 @@ public class IndexActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    // ========== 遥控器兜底 —— 某些 TV ROM AppCompat 自动 Enter 不工作 ==========
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+            View focus = getCurrentFocus();
+            if (focus != null && focus.isClickable()) {
+                focus.performClick();
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
     }
 }

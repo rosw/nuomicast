@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SeekBar 焦点高亮：选中时金色圆角描边 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#22ffd700" />      <!-- 金色极淡背景 -->
+            <corners android:radius="8dp" />
+            <stroke android:width="3dp" android:color="#ffd700" />
+            <padding android:left="6dp" android:right="6dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#00000000" />       <!-- 默认透明 -->
+            <corners android:radius="8dp" />
+            <padding android:left="6dp" android:right="6dp" />
+        </shape>
+    </item>
+</selector>

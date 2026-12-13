@@ -61,46 +61,50 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- 改名按钮 -->
+    <!-- 改名按钮 —— DOWN → 引擎按钮 -->
     <Button
         android:id="@+id/btn_rename"
         android:layout_width="240dp"
         android:layout_height="56dp"
         android:layout_marginBottom="12dp"
-        android:background="#3d3d5c"
+        android:background="@drawable/btn_focusable_bg"
         android:clickable="true"
         android:focusable="true"
         android:focusableInTouchMode="true"
+        android:nextFocusDown="@id/btn_engine"
         android:text="改名"
-        android:textColor="#ffffff"
+        android:textColor="@color/btn_focusable_text"
         android:textSize="18sp" />
 
-    <!-- 选择引擎按钮（显示当前引擎） -->
+    <!-- 引擎按钮 —— UP → 改名，DOWN → 日志 -->
     <Button
         android:id="@+id/btn_engine"
         android:layout_width="240dp"
         android:layout_height="56dp"
         android:layout_marginBottom="12dp"
-        android:background="#3d3d5c"
+        android:background="@drawable/btn_focusable_bg"
         android:clickable="true"
         android:focusable="true"
         android:focusableInTouchMode="true"
+        android:nextFocusUp="@id/btn_rename"
+        android:nextFocusDown="@id/btn_logs"
         android:text="引擎: 自动"
-        android:textColor="#ffffff"
+        android:textColor="@color/btn_focusable_text"
         android:textSize="18sp" />
 
-    <!-- 看日志按钮 -->
+    <!-- 日志按钮 —— UP → 引擎 -->
     <Button
         android:id="@+id/btn_logs"
         android:layout_width="240dp"
         android:layout_height="56dp"
         android:layout_marginBottom="60dp"
-        android:background="#3d3d5c"
+        android:background="@drawable/btn_focusable_bg"
         android:clickable="true"
         android:focusable="true"
         android:focusableInTouchMode="true"
+        android:nextFocusUp="@id/btn_engine"
         android:text="看日志"
-        android:textColor="#ffffff"
+        android:textColor="@color/btn_focusable_text"
         android:textSize="18sp" />
 
 </LinearLayout>

@@ -292,28 +292,69 @@ public class GPlayer extends Activity implements
                 View focus = getCurrentFocus();
                 if (focus != null && focus.isClickable()) {
                     focus.performClick();
-                    // 保持焦点 + 隐藏控制条计时
                     mHandler.removeMessages(MSG_HIDDEN_CONTROL);
                     mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
                     return true;
                 }
             }
 
-            // DPAD LEFT/RIGHT 在 SeekBar 上 —— 10 秒快退/快进
             View focus = getCurrentFocus();
-            if (focus == mSeekBarProgress || focus == mSeekBarSound) {
-                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && focus == mSeekBarProgress) {
-                    seekRelative(-10000);
-                    mHandler.removeMessages(MSG_HIDDEN_CONTROL);
-                    mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
-                    return true;
+            if (focus != null) {
+                // ★ 自定义 SeekBar DPAD 行为 —— 不走 Android 默认的 min/max 跳变
+                // 进度 SeekBar: LEFT/RIGHT = ±10 秒
+                if (focus == mSeekBarProgress) {
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        seekRelative(-10000);
+                        scheduleControlVisible();
+                        return true;
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        seekRelative(10000);
+                        scheduleControlVisible();
+                        return true;
+                    }
                 }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && focus == mSeekBarProgress) {
-                    seekRelative(10000);
-                    mHandler.removeMessages(MSG_HIDDEN_CONTROL);
-                    mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
-                    return true;
+                // 音量 SeekBar: LEFT/RIGHT = 音量±1，不跳到 min/max
+                if (focus == mSeekBarSound) {
+                    int curVol = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    int maxVol = mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        int newVol = Math.max(0, curVol - 1);
+                        mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0);
+                        mSeekBarSound.setProgress(newVol);
+                        if (newVol == 0) isMute = true;
+                        else isMute = false;
+                        scheduleControlVisible();
+                        return true;
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        int newVol = Math.min(maxVol, curVol + 1);
+                        mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0);
+                        mSeekBarSound.setProgress(newVol);
+                        isMute = false;
+                        scheduleControlVisible();
+                        return true;
+                    }
                 }
+            }
+
+            // 物理音量键 —— 也更新 SeekBar UI
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                int cur = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(0, cur - 1), 0);
+                mSeekBarSound.setProgress(Math.max(0, cur - 1));
+                isMute = cur - 1 == 0;
+                scheduleControlVisible();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                int cur = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int max = mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                mAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(max, cur + 1), 0);
+                mSeekBarSound.setProgress(Math.min(max, cur + 1));
+                isMute = false;
+                scheduleControlVisible();
+                return true;
             }
 
             // 任何按键都亮一下控制条（如果隐藏了）
@@ -325,6 +366,14 @@ public class GPlayer extends Activity implements
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** 让控制条再亮一会 */
+    private void scheduleControlVisible() {
+        mLayoutTop.setVisibility(View.VISIBLE);
+        mLayoutBottom.setVisibility(View.VISIBLE);
+        mHandler.removeMessages(MSG_HIDDEN_CONTROL);
+        mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
     }
 
     /** 相对 seek —— 用于遥控器左/右键快进快退 */
