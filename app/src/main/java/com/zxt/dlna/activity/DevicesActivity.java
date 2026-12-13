@@ -194,6 +194,17 @@ public class DevicesActivity extends Activity {
 		setContentView(R.layout.devices);
 		init();
 
+		// ★ MulticastLock —— Android 9+ 需要拿锁才能发 UDP 组播 (SSDP)
+		try {
+			android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getSystemService(WIFI_SERVICE);
+			android.net.wifi.WifiManager.MulticastLock lock = wm.createMulticastLock("nuomicast_dlna");
+			lock.setReferenceCounted(false);
+			lock.acquire();
+			android.util.Log.i("NuomiCast", "MulticastLock acquired: " + lock.isHeld());
+		} catch (Throwable t) {
+			android.util.Log.w("NuomiCast", "MulticastLock failed", t);
+		}
+
 		deviceListRegistryListener = new DeviceListRegistryListener();
 
 		getApplicationContext().bindService(

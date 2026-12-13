@@ -29,7 +29,7 @@ android {
     defaultConfig {
         applicationId "com.zxt.dlna"
         minSdkVersion 15
-        targetSdkVersion 28
+        targetSdkVersion 21  // 保持原始值，Android 4.4+ 不强制 MulticastLock
         versionCode 1
         versionName "1.0.0"
     }

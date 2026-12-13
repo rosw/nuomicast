@@ -25,3 +25,4 @@ gradle/wrapper/gradle-wrapper.jar.sha256
 .DS_Store
 bin/
 **/build/
+build.sh
