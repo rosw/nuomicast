@@ -104,27 +104,4 @@ public class SettingActivity extends PreferenceActivity {
 		}
 		return super.onKeyDown(keyCode, event);
 	}
-
-	private void setLayoutResource(Preference preference) {
-		if (preference instanceof PreferenceScreen) {
-			PreferenceScreen ps = (PreferenceScreen) preference;
-			ps.setLayoutResource(R.layout.preference_screen);
-			int cnt = ps.getPreferenceCount();
-			for (int i = 0; i < cnt; ++i) {
-				Preference p = ps.getPreference(i);
-				setLayoutResource(p);
-			}
-		} else if (preference instanceof PreferenceCategory) {
-			PreferenceCategory pc = (PreferenceCategory) preference;
-			pc.setLayoutResource(R.layout.preference_category);
-			int cnt = pc.getPreferenceCount();
-			for (int i = 0; i < cnt; ++i) {
-				Preference p = pc.getPreference(i);
-				setLayoutResource(p);
-			}
-		} else {
-			preference.setLayoutResource(R.layout.preference);
-		}
-	}
-
 }

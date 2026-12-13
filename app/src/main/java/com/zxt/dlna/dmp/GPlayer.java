@@ -61,6 +61,7 @@ public class GPlayer extends Activity implements
     private static final int MSG_ERROR              = 4005;
     private static final int MSG_VOLUME_CHANGED     = 4006;
     private static final int MSG_HIDDEN_CONTROL     = 4007;
+    private static final int MSG_RESET_BACK_COUNT   = 4008;
 
     Display currentDisplay;
     SurfaceView surfaceView;
@@ -97,6 +98,7 @@ public class GPlayer extends Activity implements
     private volatile boolean mCanSeek = true;
     private boolean isMute;
     private int mBackCount;
+    private long mLastBackTime;
 
     public static void setMediaListener(MediaListener mediaListener) {
         mMediaListener = mediaListener;
@@ -257,12 +259,19 @@ public class GPlayer extends Activity implements
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (mBackCount > 0) {
+            long now = System.currentTimeMillis();
+            if (now - mLastBackTime < 2000 && mBackCount >= 1) {
+                // 2 秒内第二次按 BACK → 退出
                 exit();
-            } else {
-                mBackCount++;
-                Toast.makeText(this, R.string.player_exit, Toast.LENGTH_SHORT).show();
+                return true;
             }
+            // 第一次按 → 提示不退出
+            mBackCount = 1;
+            mLastBackTime = now;
+            Toast.makeText(this, R.string.player_exit, Toast.LENGTH_SHORT).show();
+            // 3 秒后自动重置
+            mHandler.removeMessages(MSG_RESET_BACK_COUNT);
+            mHandler.sendEmptyMessageDelayed(MSG_RESET_BACK_COUNT, 3000);
             return true;
         } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
             mHandler.sendEmptyMessageDelayed(MSG_VOLUME_CHANGED, 100);
@@ -378,11 +387,21 @@ public class GPlayer extends Activity implements
         mPlayerEngine.setPlayerCallback(new PlayerEngine.PlayerCallback() {
             @Override
             public void onPrepared() {
-                Log.d(LOGTAG, "engine onPrepared");
-                mHandler.sendEmptyMessage(MSG_PREPARED);
+                Log.d(LOGTAG, "engine onPrepared — auto start playback");
                 readyToPlay = true;
+
+                // ★ 关键：prepare 完必须自动 start()，否则播放器处于已就绪但未启动状态
+                // 有些投屏 App 只发 SetAVTransportURI 不发 Play SOAP，这里兜底自动开始播
+                if (mPlayerEngine != null) {
+                    try {
+                        mPlayerEngine.start();
+                    } catch (Throwable t) {
+                        Log.e(LOGTAG, "auto start failed", t);
+                    }
+                }
+
+                mHandler.sendEmptyMessage(MSG_PREPARED);
                 if (mMediaListener != null) mMediaListener.start();
-                // 视频尺寸可能此时已就绪
                 updateVideoSize();
                 mHandler.sendEmptyMessageDelayed(MSG_PROGRESS_UPDATE, 200);
                 mHandler.sendEmptyMessageDelayed(MSG_HIDDEN_CONTROL, 10000);
@@ -540,6 +559,10 @@ public class GPlayer extends Activity implements
                 case MSG_HIDDEN_CONTROL:
                     mLayoutTop.setVisibility(View.GONE);
                     mLayoutBottom.setVisibility(View.GONE);
+                    break;
+
+                case MSG_RESET_BACK_COUNT:
+                    mBackCount = 0;
                     break;
 
                 default:
