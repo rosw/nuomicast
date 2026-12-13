@@ -50,6 +50,9 @@ public class LogViewerActivity extends Activity {
         });
 
         refresh();
+
+        // 遥控器焦点：进去直接让 ListView 获得焦点 —— 能 DPAD 滚动日志
+        mListView.requestFocus();
     }
 
     private void refresh() {
