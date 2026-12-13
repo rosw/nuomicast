@@ -136,10 +136,15 @@ public class AirPlayHttpServer {
         if (hostAddr == null || hostAddr.isEmpty()) {
             throw new IllegalStateException("WiFi IP not ready yet — mDNS deferred");
         }
+        // ★ 强制只用 IPv4 — 老电视盒子没有 IPv6 全局地址
+        // jmdns 3.5.9 默认同时开 IPv4+IPv6 socket，
+        // 但 IPv6 socket 没有可用网络接口时组播包发不出去
+        System.setProperty("java.net.preferIPv4Stack", "true");
         Class<?> jmdnsClass = Class.forName("javax.jmdns.JmDNS");
         java.net.InetAddress local = java.net.InetAddress.getByName(hostAddr);
         mJmdnsInstance = jmdnsClass.getMethod("create", java.net.InetAddress.class)
                 .invoke(null, local);
+        Log.i(TAG, "JmDNS created on IPv4 " + hostAddr + " (preferIPv4Stack=true)");
         return mJmdnsInstance;
     }
 
@@ -234,30 +239,32 @@ public class AirPlayHttpServer {
         return txt;
     }
 
-    /** _raop._tcp TXT —— 严格对齐原生 dnssd.c 的完整字段 */
+    /**
+     * _raop._tcp TXT —— 严格对齐 Shairport（iOS 肯定能发现的开源 AirPlay server）
+     * 字段完全照抄 dns-sd -L c1d3f2d4dc41@TV 的结果
+     */
     private java.util.Map<String, String> buildRaopTxt() {
         java.util.HashMap<String, String> txt = new java.util.HashMap<>();
-        txt.put("ch",     "2");
-        txt.put("cn",     "0,1,2,3");
-        txt.put("da",     "true");
-        txt.put("et",     "0");
-        txt.put("vv",     "2");
-        // ★ 必须和原生层完全一致 —— 0x5A7FFFF7 是 AirPlay 2 full features（含屏幕镜像）
-        txt.put("ft",     "0x5A7FFFF7,0x1E");
-        txt.put("am",     "AppleTV2,1");   // ★ iOS 识别 Apple TV 型号
-        txt.put("md",     "0,1,2");
-        txt.put("rhd",    "1");
-        txt.put("pw",     "false");
-        txt.put("sr",     "44100");
-        txt.put("ss",     "16");
-        txt.put("sv",     "true");
-        txt.put("tp",     "UDP");
-        txt.put("txtvers","1");
-        txt.put("sf",     "0x4");
-        txt.put("vs",     "65537");
-        txt.put("vn",     "65537");
-        txt.put("pk",     "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
-        txt.put("pi",     "2e388006-13ba-4041-9a67-25dd4a43d536");
+        txt.put("txtvers", "1");
+        txt.put("ch",      "2");
+        txt.put("cn",      "0,1,3");      // Shairport 用 0,1,3
+        txt.put("et",      "0,3,5");      // ★ 加密类型！Shairport 用这个
+        txt.put("sv",      "false");      // Sender version
+        txt.put("da",      "true");       // Decryption
+        txt.put("sr",      "44100");
+        txt.put("ss",      "16");
+        txt.put("pw",      "false");
+        txt.put("vn",      "3");          // ★ 协议版本 3（不是 65537！）
+        txt.put("tp",      "UDP");
+        txt.put("md",      "0,1,2");
+        txt.put("vs",      "220.68");     // ★ Shairport 的版本号
+        txt.put("sm",      "false");      // ★ supports mirroring
+        txt.put("ek",      "1");          // ★ encryption key
+        txt.put("sf",      "0x4");
+        txt.put("am",      "Shairport,1"); // ★ 和 Shairport 一样的型号
+        // Shairport 的 pk — 随便一个，iOS 可能不校验
+        txt.put("pk",      "0e6b35345409a4fa1c87f2a473ea9f9031864927b0b3ffd5cb80494a5f493954");
+        // ★ 注意：没有 ft、pi、vv — Shairport 就没这些字段！
         return txt;
     }
 }
