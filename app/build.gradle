@@ -115,6 +115,8 @@ android {
     }
 
     // ★ AirPlay native 层（raopserver_android.so）
+    // ndkVersion + cmake version 必须精确匹配 —— NDK 21 在 macOS 上 llvm-ar abort trap 6 bug
+    ndkVersion '27.0.12077973'
     externalNativeBuild {
         cmake {
             path file('src/main/cpp/CMakeLists.txt')
