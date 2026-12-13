@@ -127,7 +127,7 @@ public class ZxtMediaRenderer {
                     new DeviceIdentity(udn),
                     new UDADeviceType("MediaRenderer", 1),
                     new DeviceDetails(
-                             SettingActivity.getRenderName(context) + " (" + android.os.Build.MODEL + ")",
+                             SettingActivity.getRenderName(context),
                             new ManufacturerDetails(Utils.MANUFACTURER),
                             new ModelDetails(Utils.DMR_NAME, Utils.DMR_DESC, "1", Utils.DMR_MODEL_URL),
                             new DLNADoc[] {
