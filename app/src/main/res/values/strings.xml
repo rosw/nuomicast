@@ -94,6 +94,10 @@
     <string name="setting_msg">setting</string>
     <string name="about_brief">Nuomi Cast is a full featured UPnP/DLNA Control Point, UPnP Media Renderer and UPnP Media Server. This app is based on Cling 2.0, Cling is a UPnP-compatible software stack for Java environments.\n Play easily your music, videos and images on your phone and devices on your network (DLNA TVs, XBMC, WMP, ...), from your external UPnP Media Servers. Play your phone/tablet media to those devices.</string>
 
+    <!-- debug -->
+    <string name="debug_logs">调试日志</string>
+    <string name="debug_logs_breif">查看播放器、DLNA 发现的最近 50 条日志</string>
+
     <!-- Menu -->
     <string name="menu_exit">exit</string>
 

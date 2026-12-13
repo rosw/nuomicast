@@ -51,6 +51,14 @@
             android:title="@string/slideshow" />
 
         <Preference
+            android:key="debug_logs"
+            android:summary="@string/debug_logs_breif"
+            android:title="@string/debug_logs">
+            <intent android:targetPackage="com.zxt.dlna"
+                    android:targetClass="com.zxt.dlna.activity.LogViewerActivity" />
+        </Preference>
+
+        <Preference
             android:key="about"
             android:summary="@string/about_app"
             android:title="@string/appName" />
