@@ -36,14 +36,14 @@ public class SettingActivity extends PreferenceActivity {
 				if ("player_name".equals(key)) {
 					android.util.Log.i("NuomiCast", "设置变更: player_name → 重启 MediaRenderer + AirPlay");
 					BaseApplication.restartMediaRenderer(SettingActivity.this);
-					if (sp.getBoolean("airplay_status", false)) {
+					if (sp.getBoolean("airplay_status", true)) {
 						com.zxt.dlna.dmp.AirPlayService.restart(SettingActivity.this);
 					}
 				} else if ("dmr_status".equals(key)) {
 					android.util.Log.i("NuomiCast", "设置变更: dmr_status → 重启 MediaRenderer");
 					BaseApplication.restartMediaRenderer(SettingActivity.this);
 				} else if ("airplay_status".equals(key)) {
-					boolean on = sp.getBoolean("airplay_status", false);
+					boolean on = sp.getBoolean("airplay_status", true);
 					android.util.Log.i("NuomiCast", "设置变更: airplay_status → " + on);
 					Intent intent = new Intent(SettingActivity.this, com.zxt.dlna.dmp.AirPlayService.class);
 					intent.setAction(on
@@ -84,7 +84,7 @@ public class SettingActivity extends PreferenceActivity {
 	public static boolean getAirPlayOn(Context context) {
 		SharedPreferences prefs = PreferenceManager
 				.getDefaultSharedPreferences(context);
-		return prefs.getBoolean("airplay_status", false);
+		return prefs.getBoolean("airplay_status", true);
 	}
 
 	public static String getRenderName(Context context) {

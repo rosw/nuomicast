@@ -20,6 +20,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.zxt.dlna.R;
 import com.zxt.dlna.application.BaseApplication;
+import com.zxt.dlna.dmp.AirPlayService;
 import com.zxt.dlna.player.PlayerEngineFactory;
 
 public class IndexActivity extends AppCompatActivity {
@@ -39,6 +40,7 @@ public class IndexActivity extends AppCompatActivity {
     private TextView mTvNetworkStatus;
     private TextView mTvServiceStatus;
     private Button mBtnRename;
+    private Button mBtnAirPlay;
     private Button mBtnEngine;
     private Button mBtnLogs;
 
@@ -66,10 +68,12 @@ public class IndexActivity extends AppCompatActivity {
         mTvNetworkStatus = findViewById(R.id.tv_network_status);
         mTvServiceStatus = findViewById(R.id.tv_service_status);
         mBtnRename = findViewById(R.id.btn_rename);
+        mBtnAirPlay = findViewById(R.id.btn_airplay);
         mBtnEngine = findViewById(R.id.btn_engine);
         mBtnLogs = findViewById(R.id.btn_logs);
 
         mBtnRename.setOnClickListener(v -> showRenameDialog());
+        mBtnAirPlay.setOnClickListener(v -> toggleAirPlay());
         mBtnEngine.setOnClickListener(v -> showEngineDialog());
         mBtnLogs.setOnClickListener(v -> {
             Intent intent = new Intent(this, LogViewerActivity.class);
@@ -121,20 +125,35 @@ public class IndexActivity extends AppCompatActivity {
         }
 
         // 服务状态
-        if (BaseApplication.upnpService != null && BaseApplication.mediaRenderer != null) {
-            mTvServiceStatus.setText("✓ 投屏服务运行中");
-            mTvServiceStatus.setTextColor(0xff88cc88);
+        boolean dlnaRunning = BaseApplication.upnpService != null && BaseApplication.mediaRenderer != null;
+        boolean airplayOn = PreferenceManager.getDefaultSharedPreferences(this)
+                .getBoolean("airplay_status", true);
+        String status = "";
+        int statusColor = 0xff88cc88;
+        if (dlnaRunning && airplayOn) {
+            status = "✓ DLNA + AirPlay 运行中";
+        } else if (dlnaRunning) {
+            status = "✓ DLNA 运行中";
+        } else if (airplayOn) {
+            status = "✓ AirPlay 运行中";
         } else {
-            mTvServiceStatus.setText("○ 等待服务启动...");
-            mTvServiceStatus.setTextColor(0xffccaa66);
+            status = "○ 等待服务启动...";
+            statusColor = 0xffccaa66;
             mHandler.sendEmptyMessageDelayed(MSG_REFRESH, 2000);
         }
+        mTvServiceStatus.setText(status);
+        mTvServiceStatus.setTextColor(statusColor);
 
         // 引擎按钮文字
         String engineLabel = currentEngineIndex == 0
                 ? "引擎: 自动"
                 : "引擎: " + ENGINE_LABELS[currentEngineIndex].split("（")[0].trim();
         mBtnEngine.setText(engineLabel);
+
+        // AirPlay 按钮文字
+        boolean airplayNow = PreferenceManager.getDefaultSharedPreferences(this)
+                .getBoolean("airplay_status", true);
+        mBtnAirPlay.setText("AirPlay: " + (airplayNow ? "开启" : "关闭"));
     }
 
     private static final int MSG_REFRESH = 1;
@@ -204,6 +223,36 @@ public class IndexActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /**
+     * AirPlay 开关 —— 点击在 ON/OFF 间切换
+     */
+    private void toggleAirPlay() {
+        android.content.SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+        boolean currentlyOn = sp.getBoolean("airplay_status", true);
+        boolean newState = !currentlyOn;
+
+        sp.edit().putBoolean("airplay_status", newState).apply();
+
+        if (newState) {
+            Intent intent = new Intent(this, AirPlayService.class);
+            intent.setAction(AirPlayService.ACTION_START);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+            Toast.makeText(this, "AirPlay 接收已开启", Toast.LENGTH_SHORT).show();
+        } else {
+            Intent intent = new Intent(this, AirPlayService.class);
+            intent.setAction(AirPlayService.ACTION_STOP);
+            startService(intent);
+            Toast.makeText(this, "AirPlay 接收已关闭", Toast.LENGTH_SHORT).show();
+        }
+
+        Log.i(TAG, "AirPlay toggled → " + (newState ? "ON" : "OFF"));
+        refreshDisplay();
     }
 
     // ========== 遥控器兜底 —— 某些 TV ROM AppCompat 自动 Enter 不工作 ==========
