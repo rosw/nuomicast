@@ -35,6 +35,7 @@ import com.zxt.dlna.dms.MediaServer;
 import com.zxt.dlna.util.FileUtil;
 import com.zxt.dlna.util.FixedAndroidHandler;
 import com.zxt.dlna.util.ImageUtil;
+import com.zxt.dlna.util.SimpleLogger;
 import com.zxt.dlna.util.Utils;
 
 import android.app.Activity;
@@ -112,6 +113,7 @@ public class DevicesActivity extends Activity {
 			BaseApplication.upnpService = upnpService;
 
 			Log.v(LOGTAG, "Connected to UPnP Service");
+			SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA", "UPnP Service 已连接");
 
 			if (mediaServer == null
 					&& SettingActivity.getDmsOn(DevicesActivity.this)) {
@@ -147,6 +149,8 @@ public class DevicesActivity extends Activity {
 				upnpService.getRegistry().addDevice(mediaRenderer.getDevice());
 				deviceListRegistryListener.dmrAdded(new DeviceItem(
 						mediaRenderer.getDevice()));
+				SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA",
+						"MediaRenderer 已注册，friendlyName=" + mediaRenderer.getDevice().getDetails().getFriendlyName());
 			}
 
 			// xgf
@@ -165,6 +169,7 @@ public class DevicesActivity extends Activity {
 			upnpService.getRegistry().addListener(deviceListRegistryListener);
 			// Refresh device list
 			upnpService.getControlPoint().search();
+			SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA", "已发起 SSDP 搜索，等待远程设备响应");
 
 			// select first device by default
 			if (null != mDevList && mDevList.size() > 0
@@ -179,6 +184,7 @@ public class DevicesActivity extends Activity {
 
 		public void onServiceDisconnected(ComponentName className) {
 			upnpService = null;
+			SimpleLogger.log(DevicesActivity.this, SimpleLogger.WARN, "DLNA", "UPnP Service 已断开");
 		}
 	};
 
@@ -358,6 +364,10 @@ public class DevicesActivity extends Activity {
 					"remoteDeviceAdded:" + device.toString()
 							+ device.getType().getType());
 
+			SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA",
+					"发现远程设备: " + device.getDetails().getFriendlyName()
+					+ " (" + device.getType().getType() + ")");
+
 			if (device.getType().getNamespace().equals("schemas-upnp-org")
 					&& device.getType().getType().equals("MediaServer")) {
 				final DeviceItem display = new DeviceItem(device, device
@@ -379,6 +389,13 @@ public class DevicesActivity extends Activity {
 
 		@Override
 		public void remoteDeviceRemoved(Registry registry, RemoteDevice device) {
+			Log.e("DeviceListRegistryListener",
+					"remoteDeviceRemoved:" + device.toString()
+							+ device.getType().getType());
+
+			SimpleLogger.log(DevicesActivity.this, SimpleLogger.INFO, "DLNA",
+					"远程设备下线: " + device.getDetails().getFriendlyName());
+
 			final DeviceItem display = new DeviceItem(device,
 					device.getDisplayString());
 			deviceRemoved(display);
