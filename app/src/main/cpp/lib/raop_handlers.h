@@ -413,6 +413,10 @@ raop_handler_rate(raop_conn_t *conn,
 	const char *url = http_request_get_url(request);
 	float rate = raop_url_get_param(url, "value", 1.0f);
 	logger_log(conn->raop->logger, LOGGER_INFO, "POST /rate value = %.2f", rate);
+	/* ★ 记录暂停时刻：熄屏时 iPhone 会紧跟一个 /stop，用它来区分主动暂停和熄屏 */
+	if (rate <= 0.5f) {
+		conn->raop->rate0_time = time(NULL);
+	}
 	if (conn->raop->callbacks.control_process) {
 		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, rate > 0.5f ? 1 : 0, rate);
 	}
@@ -428,7 +432,33 @@ raop_handler_stop(raop_conn_t *conn,
                   http_request_t *request, http_response_t *response,
                   char **response_data, int *response_datalen)
 {
+	time_t now = time(NULL);
+	/* ★★ 手机熄屏/切后台：iPhone 先发 /rate 0，紧接着（几十毫秒内）发 /stop 把整场会话拆掉。
+	   如果照做，电视会立刻退回主界面 —— 但用户期望的是"手机熄屏，电视继续播"。
+	   所以 /stop 紧跟 /rate 0 时判定为熄屏，既不停 Java 播放，还把刚才 /rate 0 造成的暂停恢复回来。 */
+	if (conn->raop->rate0_time != 0 &&
+	    now >= conn->raop->rate0_time &&
+	    now - conn->raop->rate0_time <= 2) {
+		conn->raop->bg_stop_time = now;
+		conn->raop->play_position = raop_current_position(conn);
+		conn->raop->play_rate = 1.0;
+		conn->raop->play_timestamp = now;
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "POST /stop ignored: 手机熄屏/切后台（紧随 /rate 0），电视继续播放");
+		if (conn->raop->callbacks.control_process) {
+			conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 1, 1.0f);
+		}
+		return;
+	}
+	conn->raop->rate0_time = 0;
+	conn->raop->bg_stop_time = 0;
 	logger_log(conn->raop->logger, LOGGER_INFO, "POST /stop → 通知 Java 退出播放");
+	logger_log(conn->raop->logger, LOGGER_INFO,
+	           "POST /stop headers: sessionID=%s contentType=%s",
+	           http_request_get_header(request, "X-Apple-Session-ID") ?
+	               http_request_get_header(request, "X-Apple-Session-ID") : "(none)",
+	           http_request_get_header(request, "Content-Type") ?
+	               http_request_get_header(request, "Content-Type") : "(none)");
 	if (conn->raop->callbacks.control_process) {
 		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 2, 0.0f);
 	}
@@ -540,6 +570,11 @@ raop_handler_play(raop_conn_t *conn,
 	conn->raop->play_rate = 1.0;
 	conn->raop->play_position = start_pos;
 	conn->raop->play_timestamp = time(NULL);
+	/* ★ 记录本次播放的起点时间：TEARDOWN 用它区分"旧会话迟到的 teardown" */
+	conn->raop->play_start_time = conn->raop->play_timestamp;
+	/* 新一场播放开始 → 清掉上一场的暂停/熄屏标记 */
+	conn->raop->rate0_time = 0;
+	conn->raop->bg_stop_time = 0;
 	http_response_add_header(response, "Content-Type", "text/plain");
 }
 
@@ -618,7 +653,19 @@ raop_handler_action(raop_conn_t *conn,
 	int bodylen = 0;
 	body = http_request_get_data(request, &bodylen);
 	logger_log(conn->raop->logger, LOGGER_INFO, "POST /action len=%d", bodylen);
-	(void) body;
+	/* ★ 把 /action 的 body 打出来：iPhone 熄屏/切后台时会连着发
+	   /rate 0 + /action + /stop，这个 body 里带着发送端停播的原因，
+	   是区分"用户主动停止"和"手机熄屏"的唯一线索 */
+	if (body && bodylen > 0) {
+		int dump = bodylen > 160 ? 160 : bodylen;
+		char hexbuf[160 * 3 + 1];
+		int bi;
+		for (bi = 0; bi < dump; bi++) {
+			sprintf(hexbuf + bi * 3, "%02x ", (unsigned char) body[bi]);
+		}
+		hexbuf[dump * 3] = '\0';
+		logger_log(conn->raop->logger, LOGGER_INFO, "POST /action body hex = %s", hexbuf);
+	}
 }
 
 /* AirPlay Video/音频: POST /audioMode —— iOS 建音频会话时会反复发，回 200 即可 */
@@ -670,6 +717,18 @@ raop_handler_setup(raop_conn_t *conn,
     /* 解析bplist */
     plist_t root_node = NULL;
     plist_from_bin(data, datalen, &root_node);
+    {
+        /* ★ 诊断：把 SETUP 请求完整打出来，确认 et/audioFormat/sr/spf/ch 等字段 */
+        char *xml = NULL;
+        uint32_t xml_len = 0;
+        if (root_node) {
+            plist_to_xml(root_node, &xml, &xml_len);
+            if (xml) {
+                logger_log(conn->raop->logger, LOGGER_INFO, "SETUP plist: %s", xml);
+                free(xml);
+            }
+        }
+    }
     plist_t streams_note = plist_dict_get_item(root_node, "streams");
     /* 返回值 */
     plist_t r_node = plist_new_dict();
@@ -686,6 +745,13 @@ raop_handler_setup(raop_conn_t *conn,
         plist_get_data_val(eiv_note, &eiv, &eiv_len);
         memcpy(aesiv, eiv, 16);
         logger_log(conn->raop->logger, LOGGER_DEBUG, "eiv_len = %llu", eiv_len);
+        {
+            char ivhex[16 * 3 + 1];
+            int i;
+            for (i = 0; i < 16; i++) sprintf(ivhex + i * 3, "%02x ", aesiv[i]);
+            ivhex[16 * 3] = '\0';
+            logger_log(conn->raop->logger, LOGGER_INFO, "SETUP eiv = %s", ivhex);
+        }
         plist_t ekey_note = plist_dict_get_item(root_node, "ekey");
         char* ekey= NULL;
         uint64_t ekey_len = 0;
@@ -777,7 +843,24 @@ raop_handler_setup(raop_conn_t *conn,
                 case 96: {
                     /* 音频数据 */
                     unsigned short cport = 0, tport = 0, dport = 0;
+                    /* ★ 编码参数决定用哪个解码器：iPhone 新版投屏是 spf=352/ct=2 的 ALAC，
+                       老式才是 spf=480 的 AAC-ELD。传错就永远解不出来 → 电视没声音 */
+                    uint64_t ct = 0, spf = 0, sr = 0, ch = 0;
+                    plist_t attr;
+                    attr = plist_dict_get_item(stream_note, "ct");
+                    if (attr) plist_get_uint_val(attr, &ct);
+                    attr = plist_dict_get_item(stream_note, "spf");
+                    if (attr) plist_get_uint_val(attr, &spf);
+                    attr = plist_dict_get_item(stream_note, "sr");
+                    if (attr) plist_get_uint_val(attr, &sr);
+                    attr = plist_dict_get_item(stream_note, "ch");
+                    if (attr) plist_get_uint_val(attr, &ch);
+                    logger_log(conn->raop->logger, LOGGER_INFO,
+                               "SETUP audio stream: ct=%llu spf=%llu sr=%llu ch=%llu",
+                               (unsigned long long) ct, (unsigned long long) spf,
+                               (unsigned long long) sr, (unsigned long long) ch);
                     if (conn->raop_rtp) {
+                        raop_rtp_set_audio_format(conn->raop_rtp, (int) ct, (int) spf, (int) sr, (int) ch);
                         raop_rtp_start_audio(conn->raop_rtp, use_udp, remote_cport, &cport, &tport, &dport);
                         logger_log(conn->raop->logger, LOGGER_DEBUG, "RAOP initialized success");
                     } else {
@@ -993,9 +1076,46 @@ raop_handler_teardown(raop_conn_t *conn,
 			}
 		}
 	}
-	/* ★ 会话结束就把播放状态清空，否则下一场投屏的 /playback-info 会带着上一场的
-	   position/rate，sender 会认为接收端状态不对而不肯继续 */
-	conn->raop->play_rate = 0.0;
-	conn->raop->play_position = 0.0;
-	conn->raop->play_timestamp = time(NULL);
+	/* ★ B站等 App 点「停止投屏」时只发 TEARDOWN，不会发 POST /stop。之前这里只停了
+	   native 的 RTP 会话，Java 侧的 GPlayer 完全不知道 → 电视继续播上一场。
+	   统一在 TEARDOWN 里通知 Java 退出播放，新一场投屏才能接管画面。 */
+	{
+		/* ★★ 切换播放设备再切回来时，iOS 已经用新会话发了 /play（GPlayer 刚起来），
+		   旧会话的 TEARDOWN 才姗姗来迟 —— 直接把刚起来的播放停掉，现象就是
+		   "切回来电视没反应，停在主界面"。所以 /play 之后 3 秒内的 TEARDOWN 判定为旧会话，忽略。
+		   ★★★ 被忽略时连播放状态(play_rate/play_position)也不能清 —— 否则后续
+		   /playback-info 会一直回 rate=0 / position=0，sender 以为没在播：APP 显示"未在播放"，
+		   切设备 / 退出重进都无反应；但电视其实还在播（因为 GPlayer 没被停），
+		   这正是"电视在播、APP 显示未在播放"的根因。 */
+		time_t now = time(NULL);
+		/* ★ 刚发生过"熄屏导致的 /stop"，紧接着的 TEARDOWN 也是同一场拆除 —— 一并忽略，
+		   否则电视又会被叫停 */
+		int bg_stop = (conn->raop->bg_stop_time != 0 &&
+		               now >= conn->raop->bg_stop_time &&
+		               now - conn->raop->bg_stop_time <= 10);
+		if (bg_stop) {
+			logger_log(conn->raop->logger, LOGGER_INFO,
+			           "TEARDOWN ignored: 属于手机熄屏的会话拆除，电视继续播放");
+			return;
+		}
+		int ignore = (conn->raop->play_start_time != 0 &&
+		              now >= conn->raop->play_start_time &&
+		              now - conn->raop->play_start_time <= 3);
+		if (ignore) {
+			logger_log(conn->raop->logger, LOGGER_INFO,
+			           "TEARDOWN ignored: 新 /play 才开始 %ld 秒，属于旧会话，保留播放状态",
+			           (long) (now - conn->raop->play_start_time));
+		} else {
+			/* 真正的会话结束：清空播放状态，否则下一场 /playback-info 会带上一场的
+			   position/rate，sender 会认为接收端状态不对而不肯继续 */
+			conn->raop->play_rate = 0.0;
+			conn->raop->play_position = 0.0;
+			conn->raop->play_timestamp = now;
+			conn->raop->play_start_time = 0;
+			logger_log(conn->raop->logger, LOGGER_INFO, "TEARDOWN → 通知 Java 停止播放");
+			if (conn->raop->callbacks.control_process) {
+				conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 2, 0.0f);
+			}
+		}
+	}
 }

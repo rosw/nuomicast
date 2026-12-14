@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.4.1)
 
 set(MDNS_LIB_PATH    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mDNSResponder)
 set(FDK_AAC_LIB_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/fdk-aac)
+set(ALAC_LIB_PATH    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/alac)
 
 add_subdirectory(${MDNS_LIB_PATH} build_mdns)
 add_subdirectory(crypto)
@@ -12,6 +13,7 @@ add_subdirectory(plist)
 add_subdirectory(${FDK_AAC_LIB_PATH} fdk_out)
 
 include_directories(crypto curve25519 ed25519 playfair plist/plist
+        ${ALAC_LIB_PATH}
         ${FDK_AAC_LIB_PATH}/libAACdec/include
         ${FDK_AAC_LIB_PATH}/libAACenc/include
         ${FDK_AAC_LIB_PATH}/libFDK/include
@@ -31,7 +33,8 @@ include_directories(crypto curve25519 ed25519 playfair plist/plist
         )
 
 aux_source_directory(. play_src)
-set(DIR_SRCS ${play_src})
+aux_source_directory(${ALAC_LIB_PATH} alac_src)
+set(DIR_SRCS ${play_src} ${alac_src})
 
 if(WIN32)
     add_library( raopserver

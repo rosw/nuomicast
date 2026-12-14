@@ -126,7 +126,26 @@ raop_server_start(raop_server_t* raop_server, const char* device_name, char* hw_
         return 0;
     }
     unsigned short port = 0;
-    raop_start(raop_server->raop, &port);
+    /* ★ 优先用固定端口。之前 port=0 让系统随机分配，每次重启 App 端口都会变；
+       而 iOS 会把 Bonjour 记录缓存很久（TTL 75 分钟），缓存里旧端口的 _airplay 记录
+       没人应答，视频连接就直接失败 —— 现象是"App 内点投屏毫无反应，只有 RAOP 音频连上"。
+       固定端口后重启不会让 iOS 的缓存失效。 */
+    {
+        static const unsigned short try_ports[] = { 5000, 5001, 5002, 5003, 7000, 7001 };
+        int i, started = -1;
+        for (i = 0; i < (int)(sizeof(try_ports) / sizeof(try_ports[0])); i++) {
+            unsigned short p = try_ports[i];
+            if (raop_start(raop_server->raop, &p) == 0) {
+                port = p;
+                started = 0;
+                break;
+            }
+        }
+        if (started != 0) {
+            port = 0;   /* 固定端口全被占用 → 退回系统随机端口 */
+            raop_start(raop_server->raop, &port);
+        }
+    }
     raop_set_port(raop_server->raop, port);
     /* 记住真实设备名：/info 应答里的 name 要用它，否则 iOS 连上后显示 AppleTV */
     raop_set_device_name(raop_server->raop, device_name);

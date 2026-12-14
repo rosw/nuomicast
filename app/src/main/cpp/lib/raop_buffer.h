@@ -31,6 +31,8 @@ raop_buffer_t *raop_buffer_init(logger_t *logger,
 								const unsigned char *ecdh_secret);
 
 int raop_buffer_queue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned short datalen, raop_callbacks_t *callbacks);
+/* ★ 按 SETUP 里的 ct/spf 选解码器：spf=480 → AAC-ELD，其余（352）→ ALAC */
+void raop_buffer_set_audio_format(raop_buffer_t *raop_buffer, int ct, int spf, int sample_rate, int channels);
 const void *raop_buffer_dequeue(raop_buffer_t *raop_buffer, int *length, unsigned int* pts, int no_resend);
 void raop_buffer_handle_resends(raop_buffer_t *raop_buffer, raop_resend_cb_t resend_cb, void *opaque);
 void raop_buffer_flush(raop_buffer_t *raop_buffer, int next_seq);

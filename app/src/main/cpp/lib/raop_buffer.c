@@ -27,6 +27,7 @@
 #include "compat.h"
 #include "stream.h"
 #include "aac_decoder.h"
+#include "alac_decoder.h"
 
 #define RAOP_BUFFER_LENGTH 512
 
@@ -55,6 +56,14 @@ struct raop_buffer_s {
 	unsigned char aesiv[RAOP_AESIV_LEN];
 
     aac_decoder_t *aac_decoder;
+    /* ★ iOS 新版 AirPlay 发的是 ALAC（spf=352），AAC-ELD 解码器解不了 */
+    alac_decoder_t *alac_decoder;
+    /* 每包样本数：ALAC 352 / AAC-ELD 480 */
+    int frame_samples;
+    /* 声道数 */
+    int channels;
+    /* 诊断：本次会话已 dump 的包数 */
+    int dump_count;
 	/* First and last seqnum */
 	int is_empty;
 	/* 播放的序号 */
@@ -72,10 +81,8 @@ struct raop_buffer_s {
 
 static int fdk_flags = 0;
 
-/* period size 480 samples */
-#define N_SAMPLE 480
-
-static int pcm_pkt_size = 4 * N_SAMPLE;
+/* 每包最大样本数（AAC-ELD 480 / ALAC 352），2 声道 16bit → 1920 字节 */
+#define N_SAMPLE_MAX 480
 
 void
 raop_buffer_init_key_iv(raop_buffer_t *raop_buffer,
@@ -136,12 +143,15 @@ raop_buffer_init(logger_t *logger,
     raop_buffer->logger = logger;
 
 	/* Allocate the output audio buffers */
-    audio_buffer_size = 480 * 2 * 2;
+    audio_buffer_size = N_SAMPLE_MAX * 2 * 2;
     raop_buffer->aac_decoder = aac_create(logger);
     if (!raop_buffer->aac_decoder) {
         free(raop_buffer);
         return NULL;
     }
+    /* 默认先按 AAC-ELD 480 帧准备，收到 SETUP 的 streams 后再切（见 raop_buffer_set_audio_format） */
+    raop_buffer->frame_samples = N_SAMPLE_MAX;
+    raop_buffer->channels = 2;
 	raop_buffer->buffer_size = audio_buffer_size * RAOP_BUFFER_LENGTH;
 	raop_buffer->buffer = malloc(raop_buffer->buffer_size);
 	if (!raop_buffer->buffer) {
@@ -169,6 +179,7 @@ raop_buffer_destroy(raop_buffer_t *raop_buffer)
 {
 	if (raop_buffer) {
         aac_free(raop_buffer->aac_decoder);
+        alac_free(raop_buffer->alac_decoder);
 		free(raop_buffer->buffer);
 		free(raop_buffer);
 	}
@@ -186,12 +197,55 @@ raop_buffer_destroy(raop_buffer_t *raop_buffer)
 
 }
 
+/* ★ 按 SETUP 里 streams 的 ct/spf 选解码器：
+     spf == 480 → AAC-ELD（老式 RAOP）
+     其它（iPhone 投屏实测 spf=352 / ct=2）→ ALAC
+   如果选错，每帧解码都失败 → 电视完全没声音。 */
+void
+raop_buffer_set_audio_format(raop_buffer_t *raop_buffer, int ct, int spf, int sample_rate, int channels)
+{
+    int use_alac;
+    assert(raop_buffer);
+
+    if (spf <= 0) {
+        spf = N_SAMPLE_MAX;
+    }
+    if (sample_rate <= 0) {
+        sample_rate = 44100;
+    }
+    if (channels <= 0 || channels > 2) {
+        channels = 2;
+    }
+    use_alac = (spf != N_SAMPLE_MAX);
+
+    if (use_alac) {
+        if (raop_buffer->alac_decoder) {
+            alac_free(raop_buffer->alac_decoder);
+            raop_buffer->alac_decoder = NULL;
+        }
+        raop_buffer->alac_decoder = alac_create(raop_buffer->logger, spf, channels, 16, sample_rate);
+        logger_log(raop_buffer->logger, LOGGER_INFO,
+                   "audio format: ALAC (ct=%d spf=%d sr=%d ch=%d) decoder=%p",
+                   ct, spf, sample_rate, channels, raop_buffer->alac_decoder);
+    } else {
+        if (raop_buffer->alac_decoder) {
+            alac_free(raop_buffer->alac_decoder);
+            raop_buffer->alac_decoder = NULL;
+        }
+        logger_log(raop_buffer->logger, LOGGER_INFO,
+                   "audio format: AAC-ELD (ct=%d spf=%d sr=%d ch=%d)", ct, spf, sample_rate, channels);
+    }
+    raop_buffer->frame_samples = spf;
+    raop_buffer->channels = channels;
+    /* 新会话重新开始 dump 前几包，方便离线核对解码 */
+    raop_buffer->dump_count = 0;
+}
+
 static short
 seqnum_cmp(unsigned short s1, unsigned short s2)
 {
 	return (s1 - s2);
 }
-
 short dithered_vol(int sample, int v) {
     int out = sample * v;
 /*    if (v < 65536) {
@@ -220,6 +274,23 @@ stuff_buffer(short* input, short* output, int vol) {
 }
 
 //#define DUMP_AUDIO
+
+/* ★ 诊断用：把最前面的若干包（加密前/解密后）打到日志里，方便离线核对
+   负载到底是不是 ALAC（计数在 raop_buffer_s::dump_count，每个会话重置） */
+
+static void
+audio_log_hex(logger_t *logger, const char *tag, int seq, const unsigned char *data, int len)
+{
+    char line[128 * 2 + 1];
+    int off;
+    for (off = 0; off < len && off < 768; off += 128) {
+        int n = len - off > 128 ? 128 : len - off;
+        int i;
+        for (i = 0; i < n; i++) sprintf(line + i * 2, "%02x", data[off + i]);
+        line[n * 2] = '\0';
+        logger_log(logger, LOGGER_INFO, "%s seq=%d off=%d len=%d %s", tag, seq, off, len, line);
+    }
+}
 
 #ifdef DUMP_AUDIO
 static FILE* file_aac = NULL;
@@ -253,6 +324,14 @@ raop_buffer_queue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned shor
         return 0;
     }
     int payloadsize = datalen - 12;
+    if (raop_buffer->dump_count < 6) {
+        logger_log(raop_buffer->logger, LOGGER_INFO,
+                   "audio rtp pkt: seq=%d datalen=%d payloadsize=%d pt=0x%02x",
+                   seqnum, datalen, payloadsize, data[1] & ~0x80);
+        if (raop_buffer->dump_count < 2) {
+            audio_log_hex(raop_buffer->logger, "RAWAUD", seqnum, &data[12], payloadsize);
+        }
+    }
 #ifdef DUMP_AUDIO
     /* 未解密的文件 */
     if (file_source != NULL) {
@@ -304,12 +383,37 @@ raop_buffer_queue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned shor
     }
 #endif
     /* aac解码pcm */
-    int ret = aac_decode_frame(raop_buffer->aac_decoder, packetbuf, payloadsize, entry->audio_buffer, pcm_pkt_size);
-    if (ret != AAC_DEC_OK) {
-		/* ★ 同 aac_decoder.c：解不了就静音丢弃，不要 ERR 刷屏 */
-		logger_log(raop_buffer->logger, LOGGER_DEBUG, "aac_decode_frame error : 0x%x", ret);
-	}
-    entry->audio_buffer_len = pcm_pkt_size;
+    if (raop_buffer->dump_count < 6) {
+        audio_log_hex(raop_buffer->logger, "DECAUD", seqnum, packetbuf, payloadsize);
+        raop_buffer->dump_count++;
+    }
+    /* ★ 解码：ALAC（spf=352）或 AAC-ELD（spf=480）。
+       输出单位是 short（交错），audio_buffer_len 存的也是 short 个数 */
+    int out_shorts = raop_buffer->frame_samples * raop_buffer->channels;
+    int out_bytes = out_shorts * 2;
+    if (out_bytes > entry->audio_buffer_size) {
+        out_bytes = entry->audio_buffer_size;
+        out_shorts = out_bytes / 2;
+    }
+    if (raop_buffer->alac_decoder) {
+        int samples = alac_decode_frame(raop_buffer->alac_decoder, packetbuf, payloadsize,
+                                        entry->audio_buffer, out_bytes);
+        if (samples > 0) {
+            entry->audio_buffer_len = samples * raop_buffer->channels;
+        } else {
+            /* 解不了就静音丢弃，别刷日志 */
+            memset(entry->audio_buffer, 0, out_bytes);
+            entry->audio_buffer_len = out_shorts;
+        }
+    } else {
+        int ret = aac_decode_frame(raop_buffer->aac_decoder, packetbuf, payloadsize,
+                                   entry->audio_buffer, out_bytes);
+        if (ret != AAC_DEC_OK) {
+            /* ★ 同 aac_decoder.c：解不了就静音丢弃，不要 ERR 刷屏 */
+            logger_log(raop_buffer->logger, LOGGER_DEBUG, "aac_decode_frame error : 0x%x", ret);
+        }
+        entry->audio_buffer_len = out_shorts;
+    }
 #ifdef DUMP_AUDIO
     if (file_pcm != NULL) {
         fwrite(entry->audio_buffer, entry->audio_buffer_len, 1, file_pcm);
@@ -359,9 +463,13 @@ raop_buffer_dequeue(raop_buffer_t *raop_buffer, int *length, unsigned int* pts, 
 	/* Update buffer and validate entry */
 	raop_buffer->first_seqnum += 1;
 	if (!entry->available) {
-		/* Return an empty audio buffer to skip audio */
-		*length = entry->audio_buffer_size;
-		memset(entry->audio_buffer, 0, *length);
+		/* Return an empty audio buffer to skip audio（长度单位是 short，不是字节） */
+		int silence_shorts = raop_buffer->frame_samples * raop_buffer->channels;
+		if (silence_shorts * 2 > entry->audio_buffer_size) {
+			silence_shorts = entry->audio_buffer_size / 2;
+		}
+		*length = silence_shorts;
+		memset(entry->audio_buffer, 0, silence_shorts * 2);
 		return entry->audio_buffer;
 	}
 	entry->available = 0;

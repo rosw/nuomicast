@@ -60,6 +60,13 @@ struct raop_s {
 	double play_rate;       /* 当前倍速，0=暂停 */
 	double play_position;   /* 上一次确定的位置（秒） */
 	time_t play_timestamp;  /* 上一次确定位置的时间点 */
+	time_t play_start_time; /* 最近一次 POST /play 的时间点（用于忽略旧会话迟到的 TEARDOWN） */
+	/* ★ 区分"手机熄屏/切后台"和"用户主动停止投屏"：
+	   熄屏时 iPhone 的拆除序列是 /rate 0 → /action(playlistRemove) → /stop → TEARDOWN(2s后)，
+	   而切换设备只有 /rate 0 → TEARDOWN（没有 /stop）。
+	   所以 /stop 若紧跟 /rate 0，判定为熄屏，不停电视。 */
+	time_t rate0_time;      /* 最近一次 POST /rate?value=0 的时间点 */
+	time_t bg_stop_time;    /* 熄屏导致的 /stop 时间点（之后的 TEARDOWN 一并忽略） */
 };
 
 struct raop_conn_s {

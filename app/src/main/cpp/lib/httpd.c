@@ -157,6 +157,13 @@ httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len
 	httpd->connections[i].socket_fd = fd;
 	httpd->connections[i].connected = 1;
 	httpd->connections[i].user_data = user_data;
+	/* ★★ 槽位是从已断开的连接里复用的，必须把 upgraded 清零。
+	   之前没清：上一场投屏被 /reverse 升级成事件通道(101)的那条连接断开后，
+	   槽位上的 upgraded 一直是 1，之后复用该槽位的新连接会在 httpd_thread
+	   里被 `if (connection->upgraded) continue;` 静默丢弃所有字节 —— iOS 发的
+	   /reverse、/play 永远没有响应，表现就是"只有第一次能投，之后怎么连都没反应"。 */
+	httpd->connections[i].upgraded = 0;
+	httpd->connections[i].request = NULL;
 	return 0;
 }
 
@@ -213,6 +220,7 @@ httpd_remove_connection(httpd_t *httpd, http_connection_t *connection)
 	if (httpd->event_socket_fd == connection->socket_fd) {
 		httpd->event_socket_fd = -1;
 	}
+	connection->upgraded = 0;
 	connection->connected = 0;
 	httpd->open_connections--;
 }

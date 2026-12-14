@@ -539,7 +539,9 @@ raop_rtp_thread_udp(void *arg)
                 /* Decode all frames in queue */
                 while ((audiobuf = raop_buffer_dequeue(raop_rtp->buffer, &audiobuflen, &timestamp, no_resend))) {
                     pcm_data_struct pcm_data;
-                    pcm_data.data_len = 960;
+                    /* ★ 长度必须用解码器实际吐出的 short 数（ALAC 352*2 / AAC-ELD 480*2），
+                       写死 960 会在 ALAC 会话里把整段音频读成错位数据 */
+                    pcm_data.data_len = audiobuflen;
                     pcm_data.data = audiobuf;
                     /* 根据sync_time和sync_timestamp计算timestamp对应的pts */
                     pcm_data.pts = (uint64_t) (timestamp - raop_rtp->sync_timestamp) * 1000000 / 44100 + raop_rtp->sync_time;
@@ -556,6 +558,14 @@ raop_rtp_thread_udp(void *arg)
     logger_log(raop_rtp->logger, LOGGER_INFO, "Exiting UDP raop_rtp_thread_udp thread");
     raop_rtp->callbacks.audio_destroy(raop_rtp->callbacks.cls, cb_data);
     return 0;
+}
+
+/* ★ 把 SETUP streams 里的编码参数交给 buffer，选 ALAC 还是 AAC-ELD 解码 */
+void
+raop_rtp_set_audio_format(raop_rtp_t *raop_rtp, int ct, int spf, int sample_rate, int channels)
+{
+    assert(raop_rtp);
+    raop_buffer_set_audio_format(raop_rtp->buffer, ct, spf, sample_rate, channels);
 }
 
 /* 启动rtp服务,三个udp端口 */

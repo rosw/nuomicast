@@ -118,6 +118,10 @@ public class GPlayer extends Activity implements
     private RaopServer mRaopServer;
     private boolean mIsAirPlayMode = false;
 
+    /** AirPlay 视频的起始位置(ms) —— iPhone 切换设备/重新投屏时通过 /play 的
+     *  Start-Position-Seconds 传过来，onPrepared 后跳到这里，避免每次都从头播 */
+    private int mAirPlayStartMs = 0;
+
     // 引擎 fallback 链 —— 记住已经试过哪些，别死循环
     private static final String[] ENGINE_FALLBACK_CHAIN = {
             PlayerEngineFactory.ENGINE_EXOPLAYER,
@@ -207,6 +211,7 @@ public class GPlayer extends Activity implements
         } else if (AirPlayService.ACTION_AIRPLAY_VIDEO.equals(action)) {
             mIsAirPlayMode = true;
             Log.i(LOGTAG, "AirPlay Video mode: playURI=" + playURI);
+            mAirPlayStartMs = (int) (intent.getFloatExtra("airplay_start_pos", 0f) * 1000);
             if (!TextUtils.isEmpty(playURI)) {
                 startPlayback(playURI);
             }
@@ -248,6 +253,7 @@ public class GPlayer extends Activity implements
     protected void onNewIntent(Intent intent) {
         playURI = intent.getStringExtra("playURI");
         mPrefEngine = intent.getStringExtra("engine");
+        mAirPlayStartMs = (int) (intent.getFloatExtra("airplay_start_pos", 0f) * 1000);
         mPausedBySurfaceDestroy = false;  // 新视频 → 清掉 Surface 暂停标志
         if (!TextUtils.isEmpty(playURI)) {
             releaseEngine();
@@ -766,6 +772,18 @@ public class GPlayer extends Activity implements
                         mPlayerEngine.start();
                     } catch (Throwable t) {
                         Log.e(LOGTAG, "auto start failed", t);
+                    }
+                    // ★ AirPlay 续播：iPhone 切换设备/重新投屏时带了 Start-Position，
+                    //   起播后跳到该位置，否则每次都从头播
+                    if (mAirPlayStartMs > 0) {
+                        int target = mAirPlayStartMs;
+                        mAirPlayStartMs = 0;
+                        try {
+                            mPlayerEngine.seekTo(target);
+                            Log.i(LOGTAG, "AirPlay resume → seekTo " + target + "ms");
+                        } catch (Throwable t) {
+                            Log.e(LOGTAG, "AirPlay resume seekTo failed", t);
+                        }
                     }
                 }
 
