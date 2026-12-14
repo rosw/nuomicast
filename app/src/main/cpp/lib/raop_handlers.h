@@ -255,6 +255,37 @@ raop_handler_fpsetup(raop_conn_t *conn,
 	}
 }
 
+/* AirPlay 2: POST /fp-setup2 —— SAPv2.5 FairPlay 握手。
+   先只打印请求体结构，确认格式后再实现真正的密钥交换 */
+static void
+raop_handler_fpsetup2(raop_conn_t *conn,
+                      http_request_t *request, http_response_t *response,
+                      char **response_data, int *response_datalen)
+{
+	const unsigned char *data;
+	int datalen = 0;
+	data = (const unsigned char *) http_request_get_data(request, &datalen);
+	if (data && datalen > 0) {
+		char hexbuf[32 * 3 + 1];
+		int dump = datalen > 32 ? 32 : datalen;
+		int i;
+		for (i = 0; i < dump; i++) {
+			sprintf(hexbuf + i * 3, "%02x ", data[i]);
+		}
+		hexbuf[dump * 3] = '\0';
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "POST /fp-setup2 len = %d, first bytes = %s", datalen, hexbuf);
+	} else {
+		logger_log(conn->raop->logger, LOGGER_INFO, "POST /fp-setup2 len = %d (no body)", datalen);
+	}
+	/* 暂时回 32 字节空数据，先看 iOS 的后续反应 */
+	*response_data = calloc(1, 32);
+	if (*response_data) {
+		*response_datalen = 32;
+		http_response_add_header(response, "Content-Type", "application/octet-stream");
+	}
+}
+
 static void
 raop_handler_options(raop_conn_t *conn,
                      http_request_t *request, http_response_t *response,

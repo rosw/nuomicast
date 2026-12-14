@@ -290,7 +290,18 @@ httpd_thread(void *arg)
 			/* Parse HTTP request from data read from connection */
 			http_request_add_data(connection->request, buffer, ret);
 			if (http_request_has_error(connection->request)) {
-				logger_log(httpd->logger, LOGGER_INFO, "Error in parsing: %s", http_request_get_error_name(connection->request));
+				/* ★ 打印原始报文头：如果是 TLS(0x16 0x03) 就说明 iOS 走的是
+				   AirPlay 2 的加密控制通道，需要 TLS/HAP 才能继续 */
+				int dump = ret > 24 ? 24 : ret;
+				char hexbuf[24 * 3 + 1];
+				int bi;
+				for (bi = 0; bi < dump; bi++) {
+					sprintf(hexbuf + bi * 3, "%02x ", (unsigned char) buffer[bi]);
+				}
+				hexbuf[dump * 3] = '\0';
+				logger_log(httpd->logger, LOGGER_INFO,
+				           "Error in parsing: %s, first bytes = %s",
+				           http_request_get_error_name(connection->request), hexbuf);
 				httpd_remove_connection(httpd, connection);
 				continue;
 			}

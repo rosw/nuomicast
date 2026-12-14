@@ -148,13 +148,18 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 	method = http_request_get_method(request);
 	url = http_request_get_url(request);
 	cseq = http_request_get_header(request, "CSeq");
-	if (!method || !cseq) {
+	/* ★ 不能因为缺少 CSeq 就丢弃请求 —— iOS 的 AirPlay 2 控制通道发的是普通 HTTP
+	   （GET /server-info、POST /pair-setup 等），没有 CSeq 头，之前全被静默丢掉，
+	   表现就是"App 里点投屏毫无反应" */
+	if (!method) {
 		return;
 	}
 
 	*response = http_response_init("RTSP/1.0", 200, "OK");
 
-	http_response_add_header(*response, "CSeq", cseq);
+	if (cseq) {
+		http_response_add_header(*response, "CSeq", cseq);
+	}
 	//http_response_add_header(*response, "Apple-Jack-Status", "connected; type=analog");
 	http_response_add_header(*response, "Server", "AirTunes/220.68");
 
@@ -184,6 +189,8 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 		handler = &raop_handler_pairverify;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/fp-setup")) {
 		handler = &raop_handler_fpsetup;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/fp-setup2", 10)) {
+		handler = &raop_handler_fpsetup2;
 	} else if (!strcmp(method, "OPTIONS")) {
 		handler = &raop_handler_options;
 	} else if (!strcmp(method, "SETUP")) {
@@ -218,6 +225,11 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 	}
 	if (handler != NULL) {
 		handler(conn, request, *response, &response_data, &response_datalen);
+	} else {
+		/* ★ 未知请求一定要打出来：iOS 的 AirPlay 2 视频会先发一些我们没实现的接口，
+		   只有看到具体的 method/URL 才能判断它到底在哪一步放弃 */
+		logger_log(conn->raop->logger, LOGGER_WARNING,
+		           "UNHANDLED request: %s %s", method, url ? url : "(null)");
 	}
 	http_response_finish(*response, response_data, response_datalen);
 	if (response_data) {
