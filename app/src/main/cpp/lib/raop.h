@@ -35,6 +35,9 @@ struct raop_callbacks_s {
 	/* AirPlay Video 回调 —— native 收到 POST /play 时把 URL 交给 Java 播放器 */
 	void  (*play_process)(void *cls, const char *url, float start_pos);
 
+	/* AirPlay Video 控制回调 —— action: 0 暂停 / 1 播放 / 2 停止 / 3 跳转(value 为 0~1 进度) */
+	void  (*control_process)(void *cls, int action, float value);
+
 	/* Optional but recommended callback functions */
 	void  (*audio_flush)(void *cls, void *session);
 	void  (*audio_set_volume)(void *cls, void *session, float volume);
@@ -54,6 +57,9 @@ unsigned short raop_get_port(raop_t *raop);
 /* 设备名 —— 用于 /info 里返回给 iOS 的 name（否则 iOS 连上后会显示成 AppleTV） */
 void raop_set_device_name(raop_t *raop, const char *name);
 const char *raop_get_device_name(raop_t *raop);
+/* 设备 MAC —— /server-info 里的 deviceID，必须和 mDNS TXT 的 deviceid 一致 */
+void raop_set_device_id(raop_t *raop, const char *device_id);
+const char *raop_get_device_id(raop_t *raop);
 void *raop_get_callback_cls(raop_t *raop);
 int raop_start(raop_t *raop, unsigned short *port);
 int raop_is_running(raop_t *raop);

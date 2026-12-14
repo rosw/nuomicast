@@ -75,6 +75,8 @@ public class RaopServer implements SurfaceHolder.Callback {
     public interface OnConnectListener {
         void onMirroringConnected();
         void onMirroringDisconnected();
+        /** 镜像画面分辨率变化（手机横竖屏切换），需要重新按比例摆放 SurfaceView */
+        void onVideoSizeChanged(int width, int height);
     }
 
     private OnPairListener mPairListener;
@@ -127,6 +129,29 @@ public class RaopServer implements SurfaceHolder.Callback {
     private String mFirstFrameIntentAction;
     private boolean mFirstFrameFired = false;
 
+    // ★ 镜像静默看门狗：iOS 断开镜像的 TEARDOWN 只在 native 层处理，Java 侧收不到任何通知，
+    //   界面就会定格在最后一帧回不到首页。这里用「多久没收到视频包」判定断开，主动通知界面退出。
+    private static final long MIRROR_IDLE_TIMEOUT_MS = 6000;
+    private volatile long mLastVideoTs = 0;
+    private android.os.Handler mWatchHandler;
+    private final Runnable mIdleChecker = new Runnable() {
+        @Override public void run() {
+            if (mStopped) return;
+            long last = mLastVideoTs;
+            if (mMirroringNotified && last > 0
+                    && android.os.SystemClock.elapsedRealtime() - last > MIRROR_IDLE_TIMEOUT_MS) {
+                Log.i(TAG, "镜像静默超过 " + MIRROR_IDLE_TIMEOUT_MS + "ms → 判定断开，通知界面退出");
+                mMirroringNotified = false;
+                mFirstFrameFired = false;
+                if (mConnectListener != null) {
+                    try { mConnectListener.onMirroringDisconnected(); } catch (Throwable ignore) {}
+                }
+            }
+            android.os.Handler h = mWatchHandler;
+            if (h != null) h.postDelayed(this, 1000);
+        }
+    };
+
     RaopServer(SurfaceView surfaceView) {
         mSurfaceView = surfaceView;
         if (surfaceView != null) {
@@ -153,6 +178,12 @@ public class RaopServer implements SurfaceHolder.Callback {
         mFirstFrameFired = false;
         mServerId = start(deviceName, hdAddr, airplayPort);
         mInstance = this;
+        // ★ 启动静默看门狗（每秒检查一次，静默 6 秒判定镜像已断开）
+        if (mWatchHandler == null) {
+            mWatchHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        mWatchHandler.removeCallbacks(mIdleChecker);
+        mWatchHandler.postDelayed(mIdleChecker, 1000);
         Log.i(TAG, "native start → serverId=" + mServerId + ", port=" + getPort());
         if (optionalSurfaceView != null) attachSurface(optionalSurfaceView);
         return true;
@@ -180,6 +211,9 @@ public class RaopServer implements SurfaceHolder.Callback {
             mAudioPlayer = new AudioPlayer();  // 重建空的，下次 attachSurface 时 audio_process 能用
         }
         mMirroringNotified = false;
+        // ★ 重新武装「第一帧拉起 GPlayer」：否则断开镜像、退出界面后再投屏，
+        //   新会话没有界面可显示，看起来就像“连不上”（只能重启 App）
+        mFirstFrameFired = false;
     }
 
     // ============ JNI 数据回调 ============
@@ -188,9 +222,18 @@ public class RaopServer implements SurfaceHolder.Callback {
                                 long dts, long pts, int width, int height) {
         if (mStopped) return;
 
+        // ★ 有视频包进来就刷新时间戳，看门狗用它的"静默时长"判断镜像是否已断开
+        mLastVideoTs = android.os.SystemClock.elapsedRealtime();
+
         if (width > 0 && height > 0) {
+            boolean sizeChanged = (mVideoWidth != width || mVideoHeight != height);
             mVideoWidth = width;
             mVideoHeight = height;
+            // ★ 手机横竖屏切换 → 分辨率变化，通知界面重新按比例摆放，否则画面被挤在旧区域里
+            if (sizeChanged && mMirroringNotified && mConnectListener != null) {
+                Log.i(TAG, "镜像分辨率变化 " + width + "x" + height + " → 通知界面重排");
+                try { mConnectListener.onVideoSizeChanged(width, height); } catch (Throwable ignore) {}
+            }
         }
 
         // ★ 缓存 SPS/PPS，等 Surface/VideoPlayer 就绪后补发
@@ -303,6 +346,38 @@ public class RaopServer implements SurfaceHolder.Callback {
         }
     }
 
+    /** ★ native /scrub /rate /stop 回调 —— 转成广播交给 GPlayer */
+    public void onAirPlayControl(int action, float value) {
+        Log.i(TAG, "onAirPlayControl action=" + action + " value=" + value);
+        if (mContext == null) return;
+        String act;
+        switch (action) {
+            case 0:
+            case 1:
+                act = "com.zxt.dlna.dmp.AirPlay.RATE";
+                break;
+            case 2:
+                act = "com.zxt.dlna.dmp.AirPlay.STOP";
+                break;
+            case 3:
+                act = "com.zxt.dlna.dmp.AirPlay.SCRUB";
+                break;
+            default:
+                return;
+        }
+        try {
+            android.content.Intent i = new android.content.Intent(act);
+            if (action == 0 || action == 1) {
+                i.putExtra("rate", action == 0 ? 0f : 1f);
+            } else if (action == 3) {
+                i.putExtra("position", (double) value);
+            }
+            mContext.sendBroadcast(i);
+        } catch (Throwable t) {
+            Log.e(TAG, "onAirPlayControl broadcast failed", t);
+        }
+    }
+
     // ============ Surface 生命周期 ============
 
     @Override
@@ -375,6 +450,11 @@ public class RaopServer implements SurfaceHolder.Callback {
             try { mConnectListener.onMirroringDisconnected(); } catch (Throwable ignore) {}
         }
         mMirroringNotified = false;
+        mLastVideoTs = 0;
+        if (mWatchHandler != null) {
+            mWatchHandler.removeCallbacks(mIdleChecker);
+            mWatchHandler = null;
+        }
 
         if (mVideoPlayer != null) { mVideoPlayer.stopPlay(); mVideoPlayer = null; }
         if (mAudioPlayer != null) { mAudioPlayer.stopPlay(); mAudioPlayer = null; }

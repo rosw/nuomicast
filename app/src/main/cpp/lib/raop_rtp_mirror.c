@@ -185,6 +185,11 @@ raop_rtp_mirror_thread_time(void *arg)
         packetlen = recvfrom(raop_rtp_mirror->mirror_time_sock, (char *)packet, sizeof(packet), 0,
                              (struct sockaddr *)&saddr, &saddrlen);
         logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror_thread_time receive time packetlen = %d", packetlen);
+        /* ★ 超时/失败（手机停止回时间包）时直接回到循环顶部重新检查 running，
+           不能拿未填充的 packet 解析时间戳，更不能在这里阻塞住导致 stop 时 join 永久卡死 */
+        if (packetlen <= 0) {
+            continue;
+        }
         /* 16-24 系统时钟最后一次被设定或更新的时间。 */
         uint64_t Reference_Timestamp = byteutils_read_timeStamp(packet, 16);
         /* 24-32 NTP请求报文离开发送端时发送端的本地时间。  T1 */
@@ -227,17 +232,30 @@ raop_rtp_mirror_thread_time(void *arg)
 /**
  * 镜像
  */
-/* 从镜像 TCP 流里读满 size 字节，避免 recv 返回 -1 时 readstart 倒退造成死循环 */
+/* 从镜像 TCP 流里读满 size 字节，避免 recv 返回 -1 时 readstart 倒退造成死循环。
+   ★ 套接字设了 SO_RCVTIMEO：超时(EAGAIN)不算断流，检查 running 后继续等，
+   只有对端关闭、真出错或已经停止时才返回 -1 —— 既不丢帧，也不让 join 卡死 */
 static int
-mirror_recv_exact(int fd, unsigned char *buf, int size)
+mirror_recv_exact(raop_rtp_mirror_t *raop_rtp_mirror, int fd, unsigned char *buf, int size)
 {
     int got = 0;
     while (got < size) {
         int r = recv(fd, buf + got, size - got, 0);
-        if (r <= 0) {
-            return -1;
+        if (r > 0) {
+            got += r;
+            continue;
         }
-        got += r;
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int running;
+            MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+            running = raop_rtp_mirror->running;
+            MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+            if (!running) {
+                return -1;
+            }
+            continue;
+        }
+        return -1;
     }
     return 0;
 }
@@ -327,31 +345,35 @@ raop_rtp_mirror_thread(void *arg)
             s_frames = 0;
             s_bytes = 0;
             s_bad_nal = 0;
+            /* ★ 数据流套接字设收超时，避免手机卡在半帧时 recv 永久阻塞，
+               导致 stop 的 join 卡死整个 RTSP 线程（重连失效） */
+            {
+                struct timeval rcvto;
+                rcvto.tv_sec = 0;
+                rcvto.tv_usec = 500 * 1000;
+                setsockopt(stream_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcvto, sizeof(rcvto));
+            }
             logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Mirroring data stream connected, fd = %d", stream_fd);
         }
         if (stream_fd != -1 && FD_ISSET(stream_fd, &rfds)) {
-            /* packetlen初始0 */
-            ret = recv(stream_fd, packet + readstart, 4 - readstart, 0);
-            if (ret <= 0) {
+            /* 读满 4 字节包长前缀（可能分多次到达） */
+            if (mirror_recv_exact(raop_rtp_mirror, stream_fd, packet + readstart, 4 - readstart) < 0) {
                 /* iOS 断开镜像数据流：关掉这条连接后继续等待下一次连接，
                    不能 break 退出线程 —— 否则 iPhone 重连的数据会一直堆在 accept 队列里没人读 */
-                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed/error, ret = %d", ret);
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed/error");
                 goto stream_error;
             }
-            readstart += ret;
-            if (readstart < 4) {
-                continue;
-            }
+            readstart = 4;
             if ((packet[0] == 80 && packet[1] == 79 && packet[2] == 83 && packet[3] == 84) || (packet[0] == 71 && packet[1] == 69 && packet[2] == 84)) {
                 /* POST或者GET */
                 logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "handle http data");
             } else {
-                /* 普通数据块 */
-                do {
-                    /* 读取剩下的124字节 */
-                    ret = recv(stream_fd, packet + readstart, 128 - readstart, 0);
-                    readstart = readstart + ret;
-                } while (readstart < 128);
+                /* 普通数据块：读满剩下的 124 字节头 */
+                if (mirror_recv_exact(raop_rtp_mirror, stream_fd, packet + 4, 124) < 0) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "mirror header recv failed");
+                    goto stream_error;
+                }
+                readstart = 0;
                 int payloadsize = byteutils_get_int(packet, 0);
                 /* FIXME: 这里计算方式需要再确认 */
                 short payloadtype = (short) (byteutils_get_short(packet, 4) & 0xff);
@@ -396,16 +418,11 @@ raop_rtp_mirror_thread(void *arg)
                         goto stream_error;
                     }
                     readstart = 0;
-                    while (readstart < payloadsize) {
-                        /* payload数据 */
-                        ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                        if (ret <= 0) {
-                            logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "mirror video recv failed, ret = %d", ret);
-                            free(payload_in);
-                            free(payload);
-                            goto stream_error;
-                        }
-                        readstart = readstart + ret;
+                    if (mirror_recv_exact(raop_rtp_mirror, stream_fd, payload_in, payloadsize) < 0) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "mirror video recv failed, payloadsize = %d", payloadsize);
+                        free(payload_in);
+                        free(payload);
+                        goto stream_error;
                     }
                     /*logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "readstart = %d", readstart); */
 #ifdef DUMP_H264
@@ -511,7 +528,7 @@ raop_rtp_mirror_thread(void *arg)
 
                     /* sps_pps 这块数据是没有加密的 */
                     unsigned char *payload = malloc(payloadsize);
-                    if (payload == NULL || mirror_recv_exact(stream_fd, payload, payloadsize) < 0) {
+                    if (payload == NULL || mirror_recv_exact(raop_rtp_mirror, stream_fd, payload, payloadsize) < 0) {
                         free(payload);
                         goto stream_error;
                     }
@@ -566,7 +583,7 @@ raop_rtp_mirror_thread(void *arg)
                         if (payload_in == NULL) {
                             goto stream_error;
                         }
-                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                        if (mirror_recv_exact(raop_rtp_mirror, stream_fd, payload_in, payloadsize) < 0) {
                             free(payload_in);
                             goto stream_error;
                         }
@@ -579,7 +596,7 @@ raop_rtp_mirror_thread(void *arg)
                         if (payload_in == NULL) {
                             goto stream_error;
                         }
-                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                        if (mirror_recv_exact(raop_rtp_mirror, stream_fd, payload_in, payloadsize) < 0) {
                             free(payload_in);
                             goto stream_error;
                         }
@@ -592,7 +609,7 @@ raop_rtp_mirror_thread(void *arg)
                         if (payload_in == NULL) {
                             goto stream_error;
                         }
-                        if (mirror_recv_exact(stream_fd, payload_in, payloadsize) < 0) {
+                        if (mirror_recv_exact(raop_rtp_mirror, stream_fd, payload_in, payloadsize) < 0) {
                             free(payload_in);
                             goto stream_error;
                         }
@@ -687,6 +704,13 @@ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
     raop_rtp_mirror->running = 0;
     MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
 
+    /* ★ 唤醒可能阻塞在 recvfrom 上的计时线程（UDP 关不掉对端，只能 shutdown），
+       否则 THREAD_JOIN 会永久阻塞在调用者（httpd 线程）身上，
+       导致 RTSP 服务不再 accept，iPhone 断开后无法重连 */
+    if (raop_rtp_mirror->mirror_time_sock != -1) {
+        shutdown(raop_rtp_mirror->mirror_time_sock, SHUT_RDWR);
+    }
+
     /* Join the thread */
     THREAD_JOIN(raop_rtp_mirror->thread_mirror);
 
@@ -726,6 +750,16 @@ raop_rtp_init_mirror_sockets(raop_rtp_mirror_t *raop_rtp_mirror, int use_ipv6)
     tsock = netutils_init_socket(&tport, use_ipv6, 1);
     if (dsock == -1 || tsock == -1) {
         goto sockets_cleanup;
+    }
+
+    /* ★ 时间包套接字必须设收超时：手机停止回 NTP 包后 recvfrom 会永久阻塞，
+       raop_rtp_mirror_stop 里的 THREAD_JOIN 就会把整个 RTSP/HTTP 线程卡死，
+       表现为「断开镜像后再也连不上，只能重启 App」 */
+    {
+        struct timeval rcvto;
+        rcvto.tv_sec = 0;
+        rcvto.tv_usec = 200 * 1000;
+        setsockopt(tsock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcvto, sizeof(rcvto));
     }
 
     /* Listen to the data socket if using TCP */

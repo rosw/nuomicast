@@ -107,6 +107,23 @@ play_process(void *cls, const char *url, float start_pos)
     OnAirPlayPlay(cls, url, start_pos);
 }
 
+/* ★ AirPlay Video 控制 —— /scrub /rate /stop 回调 Java */
+extern "C" void
+control_process(void *cls, int action, float value)
+{
+    if (cls == NULL) return;
+    jobject obj = (jobject) cls;
+    JNIEnv* jniEnv = NULL;
+    g_JavaVM->AttachCurrentThread(&jniEnv, NULL);
+    jclass jc = jniEnv->GetObjectClass(obj);
+    jmethodID m = jniEnv->GetMethodID(jc, "onAirPlayControl", "(IF)V");
+    if (m != NULL) {
+        jniEnv->CallVoidMethod(obj, m, (jint) action, (jfloat) value);
+    }
+    jniEnv->DeleteLocalRef(jc);
+    g_JavaVM->DetachCurrentThread();
+}
+
 extern "C" JNIEXPORT jint JNICALL
 JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_JavaVM = vm;
@@ -119,7 +136,7 @@ Java_com_zxt_dlna_dmp_RaopServer_start(JNIEnv* env, jobject object, jstring devi
     jbyte *hw_addr = env->GetByteArrayElements(hwAddr, 0);
     jsize hw_addr_len = env->GetArrayLength(hwAddr);
     void* cls = (void *) env->NewGlobalRef(object);
-    raop_server_t* raop_server = raop_server_init(cls, audio_process, video_process, play_process);
+    raop_server_t* raop_server = raop_server_init(cls, audio_process, video_process, play_process, control_process);
     raop_server_start(raop_server, device_name, (char*) hw_addr, hw_addr_len);
     env->ReleaseByteArrayElements(hwAddr, hw_addr, 0);
     env->ReleaseStringUTFChars(deviceName, device_name);

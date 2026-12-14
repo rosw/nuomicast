@@ -85,7 +85,7 @@ struct raop_server_s {
 
 raop_server_t*
 raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callback video_callback,
-                 play_url_callback play_callback)
+                 play_url_callback play_callback, airplay_control_callback control_callback)
 {
     raop_server_t* raop_server;
     raop_server = (raop_server_t* ) calloc(1, sizeof(raop_server_t));
@@ -101,6 +101,7 @@ raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callb
     raop_cbs.audio_set_volume = audio_set_volume;
     raop_cbs.video_process = video_callback;
     raop_cbs.play_process = play_callback;
+    raop_cbs.control_process = control_callback;
     raop_server->raop = raop_init(10, &raop_cbs);
     if (raop_server->raop == NULL) {
         LOGE("raop = NULL");
@@ -129,6 +130,16 @@ raop_server_start(raop_server_t* raop_server, const char* device_name, char* hw_
     raop_set_port(raop_server->raop, port);
     /* 记住真实设备名：/info 应答里的 name 要用它，否则 iOS 连上后显示 AppleTV */
     raop_set_device_name(raop_server->raop, device_name);
+    /* 把 MAC 作为 deviceID：/server-info 的 deviceID 必须和 mDNS TXT 里的 deviceid 一致，
+       否则 iOS 会认为这是两台设备，App 内投屏握手直接失败 */
+    if (hw_addr && hw_addr_len >= 6) {
+        char mac[32];
+        snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 (unsigned char) hw_addr[0], (unsigned char) hw_addr[1],
+                 (unsigned char) hw_addr[2], (unsigned char) hw_addr[3],
+                 (unsigned char) hw_addr[4], (unsigned char) hw_addr[5]);
+        raop_set_device_id(raop_server->raop, mac);
+    }
     int error;
     raop_server->dnssd = dnssd_init(device_name, hw_addr, hw_addr_len, &error);
     if (raop_server->dnssd == NULL) {

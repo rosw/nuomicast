@@ -46,6 +46,9 @@ struct raop_s {
 	/* 真实设备名（"糯米44" 之类），/info plist 里的 name 用它，不能写死 AppleTV */
 	char device_name[128];
 
+	/* 设备 MAC（如 C0:D2:F3:D5:DD:40），/server-info 的 deviceID 用它 */
+	char device_id[32];
+
 	/* iOS 可能在不同 TCP 连接上做 pair-verify 和 RTSP SETUP，
 	   所以 ecdh_secret 要在 raop 级别共享，否则 SETUP 连接上取到的是全 0 */
 	unsigned char ecdh_secret[32];
@@ -161,6 +164,20 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 		handler = &raop_handler_info;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/play")) {
 		handler = &raop_handler_play;
+	} else if (!strcmp(method, "GET") && !strncmp(url, "/server-info", 12)) {
+		/* ★ AirPlay Video 能力查询：iOS 拿不到这个接口就把设备当"只支持音频"，
+		   于是 App 内投屏只推音频没有画面 */
+		handler = &raop_handler_serverinfo;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/scrub", 6)) {
+		handler = &raop_handler_scrub;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/rate", 5)) {
+		handler = &raop_handler_rate;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/stop", 5)) {
+		handler = &raop_handler_stop;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/setProperty", 12)) {
+		handler = &raop_handler_set_property;
+	} else if (!strcmp(method, "GET") && !strncmp(url, "/getProperty", 12)) {
+		handler = &raop_handler_get_property;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/pair-setup")) {
 		handler = &raop_handler_pairsetup;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/pair-verify")) {
@@ -351,6 +368,24 @@ raop_get_device_name(raop_t *raop)
 {
     assert(raop);
     return raop->device_name;
+}
+
+void
+raop_set_device_id(raop_t *raop, const char *device_id)
+{
+    assert(raop);
+    if (!device_id) {
+        return;
+    }
+    strncpy(raop->device_id, device_id, sizeof(raop->device_id) - 1);
+    raop->device_id[sizeof(raop->device_id) - 1] = '\0';
+}
+
+const char *
+raop_get_device_id(raop_t *raop)
+{
+    assert(raop);
+    return raop->device_id;
 }
 
 void *

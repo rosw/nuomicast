@@ -193,6 +193,10 @@ public class GPlayer extends Activity implements
                         exit();
                     });
                 }
+                // 手机横竖屏切换 → 分辨率变了，重新按新比例摆放 SurfaceView
+                @Override public void onVideoSizeChanged(int width, int height) {
+                    runOnUiThread(GPlayer.this::applyMirrorAspect);
+                }
             });
             Log.i(LOGTAG, "RaopServer attached, port=" + mRaopServer.getPort()
                     + ", serverStarted=" + mRaopServer.isStarted());

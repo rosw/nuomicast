@@ -263,6 +263,118 @@ raop_handler_options(raop_conn_t *conn,
 	http_response_add_header(response, "Public", "SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER");
 }
 
+/* AirPlay Video: GET /server-info —— iOS 通过它判断设备支持哪些能力。
+   如果拿不到该接口（或返回的能力不含视频相关项），iOS 就把设备当作
+   "只支持 AirTunes 音频"的旧设备，App 内投屏就只推音频不出画面。 */
+static void
+raop_handler_serverinfo(raop_conn_t *conn,
+                        http_request_t *request, http_response_t *response,
+                        char **response_data, int *response_datalen)
+{
+	/* features 位：video(0x1) | videoFairPlay(0x4) | videoVolume(0x8) |
+	   videoHTTPLiveStreams(0x10) | 音频相关位 —— 和 mDNS TXT 里的 features 保持一致，
+	   少了视频位 iOS 就只推音频 */
+	const char *device_id = raop_get_device_id(conn->raop);
+	if (!device_id || !device_id[0]) {
+		device_id = "C0:D2:F3:D5:DD:40";
+	}
+
+	plist_t root = plist_new_dict();
+	plist_dict_set_item(root, "deviceID", plist_new_string(device_id));
+	plist_dict_set_item(root, "features", plist_new_uint(0x5A7FFFF7));
+	plist_dict_set_item(root, "model", plist_new_string("AppleTV3,1"));
+	plist_dict_set_item(root, "protocolVersion", plist_new_string("1.1"));
+	plist_dict_set_item(root, "srcvers", plist_new_string("220.68"));
+	plist_dict_set_item(root, "vv", plist_new_uint(2));
+
+	char *bin = NULL;
+	uint32_t bin_len = 0;
+	plist_to_bin(root, &bin, &bin_len);
+	plist_free(root);
+	if (bin && bin_len > 0) {
+		*response_data = bin;
+		*response_datalen = (int) bin_len;
+		http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "GET /server-info → deviceID = %s (%u bytes)", device_id, bin_len);
+	}
+}
+
+/* 从 "…?key=value" 里取数值，取不到返回 def */
+static float
+raop_url_get_param(const char *url, const char *key, float def)
+{
+	const char *p;
+	char pattern[32];
+	if (!url || !key) {
+		return def;
+	}
+	snprintf(pattern, sizeof(pattern), "%s=", key);
+	p = strstr(url, pattern);
+	if (!p) {
+		return def;
+	}
+	return (float) atof(p + strlen(pattern));
+}
+
+/* AirPlay Video: POST /scrub —— 进度条拖动 */
+static void
+raop_handler_scrub(raop_conn_t *conn,
+                   http_request_t *request, http_response_t *response,
+                   char **response_data, int *response_datalen)
+{
+	const char *url = http_request_get_url(request);
+	float pos = raop_url_get_param(url, "position", 0.0f);
+	logger_log(conn->raop->logger, LOGGER_INFO, "POST /scrub position = %.4f", pos);
+	if (conn->raop->callbacks.control_process) {
+		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 3, pos);
+	}
+}
+
+/* AirPlay Video: POST /rate —— 1 播放 / 0 暂停 */
+static void
+raop_handler_rate(raop_conn_t *conn,
+                  http_request_t *request, http_response_t *response,
+                  char **response_data, int *response_datalen)
+{
+	const char *url = http_request_get_url(request);
+	float rate = raop_url_get_param(url, "value", 1.0f);
+	logger_log(conn->raop->logger, LOGGER_INFO, "POST /rate value = %.2f", rate);
+	if (conn->raop->callbacks.control_process) {
+		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, rate > 0.5f ? 1 : 0, rate);
+	}
+}
+
+/* AirPlay Video: POST /stop —— 停止播放 */
+static void
+raop_handler_stop(raop_conn_t *conn,
+                  http_request_t *request, http_response_t *response,
+                  char **response_data, int *response_datalen)
+{
+	logger_log(conn->raop->logger, LOGGER_INFO, "POST /stop → 通知 Java 退出播放");
+	if (conn->raop->callbacks.control_process) {
+		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 2, 0.0f);
+	}
+}
+
+/* AirPlay Video: POST /setProperty —— 一般不需要处理，返回 200 即可 */
+static void
+raop_handler_set_property(raop_conn_t *conn,
+                          http_request_t *request, http_response_t *response,
+                          char **response_data, int *response_datalen)
+{
+	logger_log(conn->raop->logger, LOGGER_DEBUG, "POST /setProperty (ignored)");
+}
+
+/* AirPlay Video: GET /getProperty —— 目前不返回任何具体值，返回 200 */
+static void
+raop_handler_get_property(raop_conn_t *conn,
+                          http_request_t *request, http_response_t *response,
+                          char **response_data, int *response_datalen)
+{
+	logger_log(conn->raop->logger, LOGGER_DEBUG, "GET /getProperty (empty 200)");
+}
+
 /* AirPlay Video: POST /play —— URL 在 Content-Location header 里 */
 static void
 raop_handler_play(raop_conn_t *conn,
