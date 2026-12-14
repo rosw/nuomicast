@@ -90,7 +90,9 @@ aac_decode_frame(aac_decoder_t *aac_decoder, unsigned char *input, int payloadsi
     }
     ret = aacDecoder_DecodeFrame(aac_decoder->phandle, output, pcm_pkt_size, fdk_flags);
     if (ret != AAC_DEC_OK) {
-        logger_log(aac_decoder->logger, LOGGER_ERR, "aacDecoder_DecodeFrame error : 0x%x", ret);
+        /* ★ 降级为 DEBUG：iOS 的音频帧格式我们解不了时会每帧刷屏，音频不影响画面，
+           不要用 ERR 级别把日志淹掉 */
+        logger_log(aac_decoder->logger, LOGGER_DEBUG, "aacDecoder_DecodeFrame error : 0x%x", ret);
     }
     return ret;
 }

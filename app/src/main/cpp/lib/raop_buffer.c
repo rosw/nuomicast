@@ -306,7 +306,8 @@ raop_buffer_queue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned shor
     /* aac解码pcm */
     int ret = aac_decode_frame(raop_buffer->aac_decoder, packetbuf, payloadsize, entry->audio_buffer, pcm_pkt_size);
     if (ret != AAC_DEC_OK) {
-		logger_log(raop_buffer->logger, LOGGER_ERR, "aac_decode_frame error : 0x%x", ret);
+		/* ★ 同 aac_decoder.c：解不了就静音丢弃，不要 ERR 刷屏 */
+		logger_log(raop_buffer->logger, LOGGER_DEBUG, "aac_decode_frame error : 0x%x", ret);
 	}
     entry->audio_buffer_len = pcm_pkt_size;
 #ifdef DUMP_AUDIO

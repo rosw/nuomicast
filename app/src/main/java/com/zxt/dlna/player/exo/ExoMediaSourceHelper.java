@@ -20,8 +20,15 @@ import com.google.android.exoplayer2.upstream.cache.LeastRecentlyUsedCacheEvicto
 import com.google.android.exoplayer2.upstream.cache.SimpleCache;
 
 import java.io.File;
+import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
+
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import okhttp3.OkHttpClient;
 
@@ -211,10 +218,45 @@ public final class ExoMediaSourceHelper {
      */
     private OkHttpDataSource.Factory getHttpDataSourceFactory() {
         if (mHttpDataSourceFactory == null) {
-            OkHttpClient client = mClient != null ? mClient : new OkHttpClient.Builder().build();
+            OkHttpClient client = mClient != null ? mClient : buildTrustAllClient();
             mHttpDataSourceFactory = new OkHttpDataSource.Factory(client);
         }
         return mHttpDataSourceFactory;
+    }
+
+    /* ★ 电视盒子是 Android 5.1，系统信任库太老：HLS 分片域名（如 v.lzcdn27.com）
+       用的是较新的根 CA，盒子不认 → SSLHandshakeException: Trust anchor not found，
+       三个播放引擎全部拉流失败。拉流只是只读播放，这里放行全部证书。 */
+    private static OkHttpClient buildTrustAllClient() {
+        try {
+            final X509TrustManager tm = new X509TrustManager() {
+                @Override
+                public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                }
+
+                @Override
+                public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                }
+
+                @Override
+                public X509Certificate[] getAcceptedIssuers() {
+                    return new X509Certificate[0];
+                }
+            };
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, new TrustManager[]{tm}, new java.security.SecureRandom());
+            return new OkHttpClient.Builder()
+                    .sslSocketFactory(ctx.getSocketFactory(), tm)
+                    .hostnameVerifier(new HostnameVerifier() {
+                        @Override
+                        public boolean verify(String hostname, SSLSession session) {
+                            return true;
+                        }
+                    })
+                    .build();
+        } catch (Exception e) {
+            return new OkHttpClient.Builder().build();
+        }
     }
 
     private void applyHeaders(Map<String, String> headers) {

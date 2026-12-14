@@ -41,9 +41,11 @@ public class AirPlayHttpServer {
           | (1 << 8)  // ScreenRotate
           | (1 << 9); // Audio
 
-    // ★ 对外统一声明的能力位（低 32 位, 高 32 位）—— mDNS TXT 和 /info 必须一致
-    static final String FEATURES_TXT = "0x527FFFF7,0x1E";
-    static final long FEATURES_64 = (0x1EL << 32) | 0x527FFFF7L;
+    // ★ 对外统一声明的能力位 —— mDNS TXT 和 /info 必须一致。
+    //   取值/形态严格对齐 air-display/apsdk-public（可用的开源接收器，iOS 投屏实测通过）：
+    //   单值 0x527FFFF7，不带 ",0x1E" 高位。
+    static final String FEATURES_TXT = "0x527FFFF7";
+    static final long FEATURES_64 = 0x527FFFF7L;
 
     private final Context mContext;
     private Server mJettyServer;
@@ -260,7 +262,6 @@ public class AirPlayHttpServer {
         txt.put("acl",       "0");
         txt.put("rsf",       "0");
         txt.put("gcgl",      "0");
-        txt.put("protovers", "1.1");
         txt.put("vn",        "65537");
         txt.put("pi",        "2e388006-13ba-4041-9a67-25dd4a43d536");
         txt.put("pk",        "b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7");
@@ -277,7 +278,10 @@ public class AirPlayHttpServer {
         txt.put("ch",      "2");
         txt.put("cn",      "1,2,3");
         txt.put("da",      "true");
-        txt.put("et",      "0,3,5");
+        // et = 支持的加密类型：0=不加密, 3=FairPlay, 5=FairPlay SAPv2.5。
+        // 这里只声明 0/3：SAPv2.5（5）即使声明了也不做真加密，
+        // 只要 /fp-setup2 回 200 空 body，iOS 就会退回明文继续（见 raop_handlers.h）。
+        txt.put("et",      "0,3");
         txt.put("vv",      "2");
         txt.put("ft",      FEATURES_TXT);
         txt.put("am",      "AppleTV3,1");

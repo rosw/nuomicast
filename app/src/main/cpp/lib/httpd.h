@@ -37,6 +37,11 @@ int httpd_is_running(httpd_t *httpd);
 int httpd_start(httpd_t *httpd, unsigned short *port);
 void httpd_stop(httpd_t *httpd);
 
+/* 关掉上一场投屏遗留的事件通道（/reverse 升级后的长连接）。
+   新会话开始时调用，否则旧连接会一直占着，iOS 认为接收端"还在会话中"，
+   再投时就不再下发 /reverse 和 /play（表现为"再投没反应"）。 */
+void httpd_close_event_channel(httpd_t *httpd);
+
 void httpd_destroy(httpd_t *httpd);
 
 

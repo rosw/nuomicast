@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include <time.h>
 
 #include "raop.h"
 #include "raop_rtp.h"
@@ -53,6 +54,12 @@ struct raop_s {
 	   所以 ecdh_secret 要在 raop 级别共享，否则 SETUP 连接上取到的是全 0 */
 	unsigned char ecdh_secret[32];
 	int ecdh_secret_valid;
+
+	/* AirPlay Video 播放状态：iOS 会不停 GET /playback-info 轮询，
+	   拿不到合法 plist 就认为播放失败，随后发 /rate 0 + /stop 收场 */
+	double play_rate;       /* 当前倍速，0=暂停 */
+	double play_position;   /* 上一次确定的位置（秒） */
+	time_t play_timestamp;  /* 上一次确定位置的时间点 */
 };
 
 struct raop_conn_s {
@@ -155,13 +162,38 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 		return;
 	}
 
-	*response = http_response_init("RTSP/1.0", 200, "OK");
+	/* ★ /reverse 是事件通道，必须回 101 Switching Protocols（200 会让 iOS 认为
+	   事件通道没建起来，进而放弃整次投屏） */
+	if (!strcmp(method, "POST") && !strcmp(url, "/reverse")) {
+		*response = http_response_init("HTTP/1.1", 101, "Switching Protocols");
+	} else {
+		/* ★ 按请求的协议版本回：AirPlay Video 的 /server-info、/play 都是 HTTP/1.1，
+		   统一回 RTSP/1.0 会让 iOS 判定连接不可复用，于是另开连接并空等 30 秒才重试
+		   （现象就是"隔好久才出画面"）。带 CSeq 的是 RTSP 请求，其余按 HTTP/1.1 回。 */
+		*response = http_response_init(cseq ? "RTSP/1.0" : "HTTP/1.1", 200, "OK");
+	}
 
 	if (cseq) {
 		http_response_add_header(*response, "CSeq", cseq);
 	}
-	//http_response_add_header(*response, "Apple-Jack-Status", "connected; type=analog");
 	http_response_add_header(*response, "Server", "AirTunes/220.68");
+	/* ★ Date + Session 是协议要求项（缺了 sender 行为会变），Session 在一个会话内不能变 */
+	{
+		char datebuf[64];
+		time_t now = time(NULL);
+		struct tm tmv;
+		gmtime_r(&now, &tmv);
+		strftime(datebuf, sizeof(datebuf), "%a, %d %b %Y %H:%M:%S GMT", &tmv);
+		http_response_add_header(*response, "Date", datebuf);
+		http_response_add_header(*response, "Session", "CAFEBABE");
+	}
+	/* ★ 非 101 的响应显式声明 keep-alive，让 iOS 敢在同一条连接上继续发后续请求
+	   （否则它会认为连接用完即关，另开连接并空等 30 秒） */
+	if (!(method && url &&
+	      ((!strcmp(method, "POST") && !strcmp(url, "/reverse")) ||
+	       !strcmp(method, "TEARDOWN")))) {
+		http_response_add_header(*response, "Connection", "keep-alive");
+	}
 
 	logger_log(conn->raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
 	raop_handler_t handler = NULL;
@@ -173,6 +205,9 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 		/* ★ AirPlay Video 能力查询：iOS 拿不到这个接口就把设备当"只支持音频"，
 		   于是 App 内投屏只推音频没有画面 */
 		handler = &raop_handler_serverinfo;
+	} else if (!strcmp(method, "POST") && !strcmp(url, "/reverse")) {
+		/* AirPlay Video 事件通道 */
+		handler = &raop_handler_reverse;
 	} else if (!strcmp(method, "POST") && !strncmp(url, "/scrub", 6)) {
 		handler = &raop_handler_scrub;
 	} else if (!strcmp(method, "POST") && !strncmp(url, "/rate", 5)) {
@@ -181,7 +216,21 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 		handler = &raop_handler_stop;
 	} else if (!strcmp(method, "POST") && !strncmp(url, "/setProperty", 12)) {
 		handler = &raop_handler_set_property;
-	} else if (!strcmp(method, "GET") && !strncmp(url, "/getProperty", 12)) {
+	} else if (!strcmp(method, "PUT") && !strncmp(url, "/setProperty", 12)) {
+		/* iOS 投屏后会发 PUT /setProperty?actionAtItemEnd / ?forwardEndTime /
+		   ?reverseEndTime，之前全是 UNHANDLED，回 200 空即可 */
+		handler = &raop_handler_set_property;
+	} else if ((!strcmp(method, "GET") || !strcmp(method, "POST")) &&
+	           !strncmp(url, "/playback-info", 14)) {
+		/* iOS 轮询播放状态，必须回合法 plist，否则 sender 会 /rate 0 + /stop */
+		handler = &raop_handler_playbackinfo;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/action", 7)) {
+		handler = &raop_handler_action;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/audioMode", 10)) {
+		/* iOS 建音频会话时会反复发它，之前 UNHANDLED */
+		handler = &raop_handler_audio_mode;
+	} else if ((!strcmp(method, "POST") || !strcmp(method, "GET")) &&
+	           !strncmp(url, "/getProperty", 12)) {
 		handler = &raop_handler_get_property;
 	} else if (!strcmp(method, "POST") && !strcmp(url, "/pair-setup")) {
 		handler = &raop_handler_pairsetup;

@@ -25,6 +25,7 @@
 
 struct http_connection_s {
 	int connected;
+	int upgraded;   /* 101 升级（/reverse 事件通道）后不再按 HTTP 解析 */
 
 	int socket_fd;
 	void *user_data;
@@ -49,11 +50,18 @@ struct httpd_s {
 	/* Server fds for accepting connections */
 	int server_fd4;
 	int server_fd6;
+
+	/* ★ 当前事件通道（/reverse 升级后的那条）的 socket：只允许存在一条，
+	   新会话升级时把旧的关掉，避免上一场投屏的连接一直占着不放，
+	   导致"投屏退出后再也投不上" */
+	int event_socket_fd;
 };
 
+/* 前向声明：httpd_close_event_channel 在 httpd_remove_connection 定义之前使用 */
+static void httpd_remove_connection(httpd_t *httpd, http_connection_t *connection);
+
 httpd_t *
-httpd_init(logger_t *logger, httpd_callbacks_t *callbacks, int max_connections)
-{
+httpd_init(logger_t *logger, httpd_callbacks_t *callbacks, int max_connections){
 	httpd_t *httpd;
 
 	assert(logger);
@@ -82,6 +90,9 @@ httpd_init(logger_t *logger, httpd_callbacks_t *callbacks, int max_connections)
 	/* Initial status joined */
 	httpd->running = 0;
 	httpd->joined = 1;
+	httpd->server_fd4 = -1;
+	httpd->server_fd6 = -1;
+	httpd->event_socket_fd = -1;
 
 	return httpd;
 }
@@ -95,6 +106,28 @@ httpd_destroy(httpd_t *httpd)
 		free(httpd->connections);
 		free(httpd);
 	}
+}
+
+void
+httpd_close_event_channel(httpd_t *httpd)
+{
+	int i;
+
+	assert(httpd);
+
+	if (httpd->event_socket_fd < 0) {
+		return;
+	}
+	for (i = 0; i < httpd->max_connections; i++) {
+		if (httpd->connections[i].connected &&
+		    httpd->connections[i].socket_fd == httpd->event_socket_fd) {
+			logger_log(httpd->logger, LOGGER_INFO,
+			           "新会话开始，关闭旧事件通道 socket %d", httpd->event_socket_fd);
+			httpd_remove_connection(httpd, &httpd->connections[i]);
+			break;
+		}
+	}
+	httpd->event_socket_fd = -1;
 }
 
 static int
@@ -177,6 +210,9 @@ httpd_remove_connection(httpd_t *httpd, http_connection_t *connection)
 	httpd->callbacks.conn_destroy(connection->user_data);
 	shutdown(connection->socket_fd, SHUT_WR);
 	closesocket(connection->socket_fd);
+	if (httpd->event_socket_fd == connection->socket_fd) {
+		httpd->event_socket_fd = -1;
+	}
 	connection->connected = 0;
 	httpd->open_connections--;
 }
@@ -287,6 +323,12 @@ httpd_thread(void *arg)
 				continue;
 			}
 
+			if (connection->upgraded) {
+				/* ★ /reverse 已升级成事件通道（101），这条连接不再是 HTTP，
+				   刚读到的字节直接丢掉，否则会被当成请求解析并刷 HPE_INVALID_METHOD */
+				continue;
+			}
+
 			/* Parse HTTP request from data read from connection */
 			http_request_add_data(connection->request, buffer, ret);
 			if (http_request_has_error(connection->request)) {
@@ -332,6 +374,30 @@ httpd_thread(void *arg)
 							break;
 						}
 						written += ret;
+					}
+
+					if (http_response_get_code(response) == 101) {
+						/* ★ /reverse 事件通道：升级后这条连接上只往 iOS 推事件，
+						   收到的字节一律丢弃；同时旧的事件通道必须关掉，
+						   否则上一场的连接会一直占着，导致再投时 iOS 建的会话接不进来 */
+						int ci;
+						if (httpd->event_socket_fd >= 0 &&
+						    httpd->event_socket_fd != connection->socket_fd) {
+							for (ci = 0; ci < httpd->max_connections; ci++) {
+								if (httpd->connections[ci].connected &&
+								    httpd->connections[ci].socket_fd == httpd->event_socket_fd) {
+									logger_log(httpd->logger, LOGGER_INFO,
+									           "关闭旧事件通道 socket %d（新会话接管）",
+									           httpd->event_socket_fd);
+									httpd_remove_connection(httpd, &httpd->connections[ci]);
+									break;
+								}
+							}
+						}
+						httpd->event_socket_fd = connection->socket_fd;
+						connection->upgraded = 1;
+						logger_log(httpd->logger, LOGGER_INFO,
+						           "socket %d upgraded to event channel (101)", connection->socket_fd);
 					}
 
 					if (http_response_get_disconnect(response)) {

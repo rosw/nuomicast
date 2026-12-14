@@ -15,11 +15,16 @@
 #include "plist/plist/plist.h"
 #include <ctype.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 /* This file should be only included from raop.c as it defines static handler
  * functions and depends on raop internals */
 
 typedef void (*raop_handler_t)(raop_conn_t *, http_request_t *,
                                http_response_t *, char **, int *);
+
+/* 播放位置估算（定义在 /play 之后，这里先声明，供 /rate、/scrub 使用） */
+static double raop_current_position(raop_conn_t *conn);
 
 static void
 raop_handler_info(raop_conn_t *conn,
@@ -257,6 +262,12 @@ raop_handler_fpsetup(raop_conn_t *conn,
 
 /* AirPlay 2: POST /fp-setup2 —— SAPv2.5 FairPlay 握手。
    先只打印请求体结构，确认格式后再实现真正的密钥交换 */
+/* AirPlay 2: POST /fp-setup2 —— FairPlay SAPv2.5 握手。
+   ★ 对照 air-display/apsdk-public（可用的开源接收器，iOS/YouTube 投屏实测通过）：
+     它的处理就是 "200 OK，body 为空"。我们之前回 32 字节 0 反而被 iOS 当成
+     "SAPv2.5 已建立"，接着整条连接切成 FairPlay 加密帧（00 00 01 0f ...），
+     我们解不开 → 立刻 TEARDOWN，表现就是"连一下就断开"。
+     回空 body 等于告诉 iOS "不做 SAPv2.5 加密"，它就会继续用明文 RTSP 往下走。 */
 static void
 raop_handler_fpsetup2(raop_conn_t *conn,
                       http_request_t *request, http_response_t *response,
@@ -265,25 +276,10 @@ raop_handler_fpsetup2(raop_conn_t *conn,
 	const unsigned char *data;
 	int datalen = 0;
 	data = (const unsigned char *) http_request_get_data(request, &datalen);
-	if (data && datalen > 0) {
-		char hexbuf[32 * 3 + 1];
-		int dump = datalen > 32 ? 32 : datalen;
-		int i;
-		for (i = 0; i < dump; i++) {
-			sprintf(hexbuf + i * 3, "%02x ", data[i]);
-		}
-		hexbuf[dump * 3] = '\0';
-		logger_log(conn->raop->logger, LOGGER_INFO,
-		           "POST /fp-setup2 len = %d, first bytes = %s", datalen, hexbuf);
-	} else {
-		logger_log(conn->raop->logger, LOGGER_INFO, "POST /fp-setup2 len = %d (no body)", datalen);
-	}
-	/* 暂时回 32 字节空数据，先看 iOS 的后续反应 */
-	*response_data = calloc(1, 32);
-	if (*response_data) {
-		*response_datalen = 32;
-		http_response_add_header(response, "Content-Type", "application/octet-stream");
-	}
+	logger_log(conn->raop->logger, LOGGER_INFO,
+	           "POST /fp-setup2 len = %d → 回 200 空 body（不做 SAPv2.5 加密）", datalen);
+	(void) data;
+	/* 不返回任何数据：*response_data 保持 NULL、*response_datalen 保持 0 */
 }
 
 static void
@@ -295,40 +291,84 @@ raop_handler_options(raop_conn_t *conn,
 }
 
 /* AirPlay Video: GET /server-info —— iOS 通过它判断设备支持哪些能力。
-   如果拿不到该接口（或返回的能力不含视频相关项），iOS 就把设备当作
-   "只支持 AirTunes 音频"的旧设备，App 内投屏就只推音频不出画面。 */
+   ★ 严格按 air-display/apsdk-public（iOS / YouTube 投屏实测通过的接收器）的做法：
+     返回 **XML plist**，且 features 只给 0x27F（video/photo/videoFairPlay/
+     videoVolumeControl/videoHTTPLiveStreams/slideshow/audio），
+     故意不带 screen(bit7) 和 SAPv2.5(bit12) —— 这样 iOS 才把我们当"只会走
+     /play + HLS 的老式视频接收器"，而不是要求 FairPlay SAPv2.5 加密的 AP2 设备。 */
 static void
 raop_handler_serverinfo(raop_conn_t *conn,
                         http_request_t *request, http_response_t *response,
                         char **response_data, int *response_datalen)
 {
-	/* features 位：video(0x1) | videoFairPlay(0x4) | videoVolume(0x8) |
-	   videoHTTPLiveStreams(0x10) | 音频相关位 —— 和 mDNS TXT 里的 features 保持一致，
-	   少了视频位 iOS 就只推音频 */
 	const char *device_id = raop_get_device_id(conn->raop);
+	char *xml;
+	int n;
 	if (!device_id || !device_id[0]) {
 		device_id = "C0:D2:F3:D5:DD:40";
 	}
 
-	plist_t root = plist_new_dict();
-	plist_dict_set_item(root, "deviceID", plist_new_string(device_id));
-	plist_dict_set_item(root, "features", plist_new_uint(0x5A7FFFF7));
-	plist_dict_set_item(root, "model", plist_new_string("AppleTV3,1"));
-	plist_dict_set_item(root, "protocolVersion", plist_new_string("1.1"));
-	plist_dict_set_item(root, "srcvers", plist_new_string("220.68"));
-	plist_dict_set_item(root, "vv", plist_new_uint(2));
-
-	char *bin = NULL;
-	uint32_t bin_len = 0;
-	plist_to_bin(root, &bin, &bin_len);
-	plist_free(root);
-	if (bin && bin_len > 0) {
-		*response_data = bin;
-		*response_datalen = (int) bin_len;
-		http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
-		logger_log(conn->raop->logger, LOGGER_INFO,
-		           "GET /server-info → deviceID = %s (%u bytes)", device_id, bin_len);
+	xml = malloc(1024);
+	if (!xml) {
+		return;
 	}
+	n = snprintf(xml, 1024,
+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	    "<plist version=\"1.0\">\n"
+	    "<dict>\n"
+	    "\t<key>features</key>\n"
+	    "\t<integer>639</integer>\n"          /* 0x27F */
+	    "\t<key>macAddress</key>\n"
+	    "\t<string>%s</string>\n"
+	    "\t<key>model</key>\n"
+	    "\t<string>AppleTV3,1</string>\n"
+	    "\t<key>osBuildVersion</key>\n"
+	    "\t<string>12B435</string>\n"
+	    "\t<key>protovers</key>\n"
+	    "\t<string>1.0</string>\n"
+	    "\t<key>srcvers</key>\n"
+	    "\t<string>220.68</string>\n"
+	    "\t<key>vv</key>\n"
+	    "\t<integer>2</integer>\n"
+	    "\t<key>deviceid</key>\n"
+	    "\t<string>%s</string>\n"
+	    "</dict>\n"
+	    "</plist>", device_id, device_id);
+
+	http_response_add_header(response, "Content-Type", "text/x-apple-plist+xml");
+	*response_data = xml;
+	*response_datalen = n;
+	/* ★ 每收到一次 /server-info 就当作"新投屏会话开始"：先把上一场遗留的事件通道
+	   关掉。否则旧连接一直挂着，iOS 认为设备还在会话中，再投时只发到 /server-info
+	   就停住（现象就是"投屏退出后再投没反应"）。 */
+	httpd_close_event_channel(conn->raop->httpd);
+	logger_log(conn->raop->logger, LOGGER_INFO,
+	           "GET /server-info → XML, features=0x27F, deviceid=%s (%d bytes)", device_id, n);
+}
+
+/* AirPlay Video: POST /reverse —— 事件通道（receiver → sender 的推送），
+   必须回 101 Switching Protocols 并把 Connection / Upgrade 原样回显，
+   否则 iOS 建不起事件通道，往往就此放弃整次投屏。 */
+static void
+raop_handler_reverse(raop_conn_t *conn,
+                     http_request_t *request, http_response_t *response,
+                     char **response_data, int *response_datalen)
+{
+	const char *purpose   = http_request_get_header(request, "X-Apple-Purpose");
+	const char *session   = http_request_get_header(request, "X-Apple-Session-ID");
+	const char *connection = http_request_get_header(request, "Connection");
+	const char *upgrade   = http_request_get_header(request, "Upgrade");
+
+	logger_log(conn->raop->logger, LOGGER_INFO,
+	           "POST /reverse purpose=%s session=%s upgrade=%s",
+	           purpose ? purpose : "(none)",
+	           session ? session : "(none)",
+	           upgrade ? upgrade : "(none)");
+
+	http_response_add_header(response, "Connection", connection ? connection : "Upgrade");
+	http_response_add_header(response, "Upgrade", upgrade ? upgrade : "PTTH/1.0");
 }
 
 /* 从 "…?key=value" 里取数值，取不到返回 def */
@@ -360,6 +400,8 @@ raop_handler_scrub(raop_conn_t *conn,
 	if (conn->raop->callbacks.control_process) {
 		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 3, pos);
 	}
+	conn->raop->play_position = pos;
+	conn->raop->play_timestamp = time(NULL);
 }
 
 /* AirPlay Video: POST /rate —— 1 播放 / 0 暂停 */
@@ -374,6 +416,10 @@ raop_handler_rate(raop_conn_t *conn,
 	if (conn->raop->callbacks.control_process) {
 		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, rate > 0.5f ? 1 : 0, rate);
 	}
+	/* 换倍速前先把位置基准结算到当前，再起新的计时起点 */
+	conn->raop->play_position = raop_current_position(conn);
+	conn->raop->play_timestamp = time(NULL);
+	conn->raop->play_rate = rate;
 }
 
 /* AirPlay Video: POST /stop —— 停止播放 */
@@ -414,18 +460,174 @@ raop_handler_play(raop_conn_t *conn,
 {
 	const char *url = http_request_get_header(request, "Content-Location");
 	const char *pos_str = http_request_get_header(request, "Start-Position");
+	const char *ctype = http_request_get_header(request, "Content-Type");
+	const char *body;
+	int bodylen = 0;
 	float start_pos = 0.0f;
+	char loc_buf[1024];
 
+	body = http_request_get_data(request, &bodylen);
 	if (pos_str) {
 		start_pos = (float) atof(pos_str);
 	}
-	logger_log(conn->raop->logger, LOGGER_INFO,
-	           "AirPlay Video /play url=%s start=%.3f", url ? url : "(null)", start_pos);
+
+	/* ★ iOS 的 /play 有两种 body：
+	   1) bplist：Content-Location / Start-Position-Seconds（App 内投屏多数是这种）
+	   2) 文本："Content-Location: http://..." + "Start-Position: 12.3"
+	   只看 header 是拿不到 URL 的，必须把 body 解出来。 */
+	loc_buf[0] = '\0';
+	if (body && bodylen > 8 &&
+	    !strncmp(body, "bplist00", 8)) {
+		plist_t root = NULL;
+		plist_from_bin(body, (uint32_t) bodylen, &root);
+		if (root) {
+			plist_t loc = plist_dict_get_item(root, "Content-Location");
+			if (loc) {
+				char *s = NULL;
+				plist_get_string_val(loc, &s);
+				if (s) {
+					snprintf(loc_buf, sizeof(loc_buf), "%s", s);
+					free(s);
+				}
+			}
+			plist_t sp = plist_dict_get_item(root, "Start-Position-Seconds");
+			if (sp) {
+				double d = 0.0;
+				plist_get_real_val(sp, &d);
+				start_pos = (float) d;
+			}
+			plist_free(root);
+			url = loc_buf[0] ? loc_buf : url;
+			logger_log(conn->raop->logger, LOGGER_INFO,
+			           "AirPlay Video /play (bplist) url=%s start=%.3f",
+			           url ? url : "(null)", start_pos);
+		}
+	} else if (body && bodylen > 0) {
+		/* 文本 body：逐行找 Content-Location / Start-Position */
+		const char *p = body;
+		const char *end = body + bodylen;
+		while (p < end) {
+			const char *eol = memchr(p, '\n', (size_t)(end - p));
+			int linelen = eol ? (int)(eol - p) : (int)(end - p);
+			if (!strncasecmp(p, "Content-Location:", 17)) {
+				const char *v = p + 17;
+				int n = linelen - 17;
+				while (n > 0 && (*v == ' ' || *v == '\t')) { v++; n--; }
+				while (n > 0 && (v[n-1] == '\r' || v[n-1] == ' ')) { n--; }
+				if (n > 0 && n < (int) sizeof(loc_buf)) {
+					memcpy(loc_buf, v, n);
+					loc_buf[n] = '\0';
+					url = loc_buf;
+				}
+			} else if (!strncasecmp(p, "Start-Position:", 15)) {
+				start_pos = (float) atof(p + 15);
+			}
+			p = eol ? eol + 1 : end;
+		}
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "AirPlay Video /play (text) url=%s start=%.3f",
+		           url ? url : "(null)", start_pos);
+	} else {
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "AirPlay Video /play (header only, ctype=%s) url=%s start=%.3f",
+		           ctype ? ctype : "(null)", url ? url : "(null)", start_pos);
+	}
 
 	if (url && conn->raop->callbacks.play_process) {
 		conn->raop->callbacks.play_process(conn->raop->callbacks.cls, url, start_pos);
 	}
+	/* 记录播放状态，供 GET /playback-info 回报 */
+	conn->raop->play_rate = 1.0;
+	conn->raop->play_position = start_pos;
+	conn->raop->play_timestamp = time(NULL);
 	http_response_add_header(response, "Content-Type", "text/plain");
+}
+
+/* 当前播放位置（秒）：以最后一次确定的位置 + 经过的时间 × 倍速 估算 */
+static double
+raop_current_position(raop_conn_t *conn)
+{
+	double elapsed;
+	if (conn->raop->play_rate <= 0.0) {
+		return conn->raop->play_position;
+	}
+	elapsed = difftime(time(NULL), conn->raop->play_timestamp);
+	if (elapsed < 0) {
+		elapsed = 0;
+	}
+	return conn->raop->play_position + elapsed * conn->raop->play_rate;
+}
+
+/* AirPlay Video: GET /playback-info —— iOS 会一直轮询它。
+   之前走 UNHANDLED（200 但没有 body），sender 解析失败 → /rate 0 + /stop，
+   表现就是"投了几秒就退出"。这里按参考实现回一份完整的播放状态 plist。 */
+static void
+raop_handler_playbackinfo(raop_conn_t *conn,
+                          http_request_t *request, http_response_t *response,
+                          char **response_data, int *response_datalen)
+{
+	double pos = raop_current_position(conn);
+	double rate = conn->raop->play_rate;
+	char *xml = malloc(1024);
+	if (!xml) {
+		return;
+	}
+	/* duration = 0：投屏的 HLS 多是直播/未知时长，sender 不会因此判失败 */
+	*response_datalen = snprintf(xml, 1024,
+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	    "<plist version=\"1.0\">\n"
+	    "<dict>\n"
+	    "\t<key>duration</key>\n"
+	    "\t<real>0.0</real>\n"
+	    "\t<key>position</key>\n"
+	    "\t<real>%.3f</real>\n"
+	    "\t<key>rate</key>\n"
+	    "\t<real>%.1f</real>\n"
+	    "\t<key>readyToPlay</key>\n"
+	    "\t<integer>1</integer>\n"
+	    "\t<key>playbackBufferEmpty</key>\n"
+	    "\t<integer>0</integer>\n"
+	    "\t<key>playbackBufferFull</key>\n"
+	    "\t<integer>0</integer>\n"
+	    "\t<key>playbackLikelyToKeepUp</key>\n"
+	    "\t<integer>1</integer>\n"
+	    "\t<key>loadedTimeRanges</key>\n"
+	    "\t<array><dict><key>start</key><real>0.0</real>"
+	    "<key>duration</key><real>0.0</real></dict></array>\n"
+	    "\t<key>seekableTimeRanges</key>\n"
+	    "\t<array><dict><key>start</key><real>0.0</real>"
+	    "<key>duration</key><real>0.0</real></dict></array>\n"
+	    "</dict>\n"
+	    "</plist>", pos, rate);
+	*response_data = xml;
+	http_response_add_header(response, "Content-Type", "text/x-apple-plist+xml");
+	logger_log(conn->raop->logger, LOGGER_DEBUG,
+	           "GET /playback-info position=%.3f rate=%.1f", pos, rate);
+}
+
+/* AirPlay Video: POST /action —— sender 用来下发 unhandledURLResponse 等动作，
+   回 200 即可让流程继续 */
+static void
+raop_handler_action(raop_conn_t *conn,
+                    http_request_t *request, http_response_t *response,
+                    char **response_data, int *response_datalen)
+{
+	const char *body;
+	int bodylen = 0;
+	body = http_request_get_data(request, &bodylen);
+	logger_log(conn->raop->logger, LOGGER_INFO, "POST /action len=%d", bodylen);
+	(void) body;
+}
+
+/* AirPlay Video/音频: POST /audioMode —— iOS 建音频会话时会反复发，回 200 即可 */
+static void
+raop_handler_audio_mode(raop_conn_t *conn,
+                        http_request_t *request, http_response_t *response,
+                        char **response_data, int *response_datalen)
+{
+	logger_log(conn->raop->logger, LOGGER_DEBUG, "POST /audioMode → 200");
 }
 
 static void
@@ -791,4 +993,9 @@ raop_handler_teardown(raop_conn_t *conn,
 			}
 		}
 	}
+	/* ★ 会话结束就把播放状态清空，否则下一场投屏的 /playback-info 会带着上一场的
+	   position/rate，sender 会认为接收端状态不对而不肯继续 */
+	conn->raop->play_rate = 0.0;
+	conn->raop->play_position = 0.0;
+	conn->raop->play_timestamp = time(NULL);
 }

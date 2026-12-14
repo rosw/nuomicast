@@ -23,6 +23,7 @@
 struct http_response_s {
 	int complete;
 	int disconnect;
+	int code;
 
 	char *data;
 	int data_size;
@@ -75,6 +76,7 @@ http_response_init(const char *protocol, int code, const char *message)
 		free(response);
 		return NULL;
 	}
+	response->code = code;
 
 	/* Add first line of response to the data array */
 	http_response_add_data(response, protocol, strlen(protocol));
@@ -137,9 +139,16 @@ http_response_finish(http_response_t *response, const char *data, int datalen)
 	response->complete = 1;
 }
 
-void
-http_response_set_disconnect(http_response_t *response, int disconnect)
+int
+http_response_get_code(http_response_t *response)
 {
+	assert(response);
+
+	return response->code;
+}
+
+void
+http_response_set_disconnect(http_response_t *response, int disconnect){
 	assert(response);
 
 	response->disconnect = !!disconnect;
