@@ -58,9 +58,23 @@ public class NetUtils {
 
     public static byte[] getLocalMacAddress2() {
         try {
+            // ★ 以当前承载业务的 IP 所在网卡为准：
+            //   无线关闭但 wlan0 接口仍存在时，若优先取 wlan0 会拿到没在用的 MAC，
+            //   导致 iOS 上设备标识反复变化、出现重复记录。
+            String ip = com.zxt.dlna.application.BaseApplication.getHostAddress();
+            if (ip != null && ip.length() > 0) {
+                NetworkInterface byIp = NetworkInterface.getByInetAddress(
+                        java.net.InetAddress.getByName(ip));
+                if (byIp != null) {
+                    byte[] macBytes = byIp.getHardwareAddress();
+                    if (macBytes != null && macBytes.length > 0) {
+                        return macBytes;
+                    }
+                }
+            }
+
             List<NetworkInterface> all = Collections.list(NetworkInterface.getNetworkInterfaces());
-            // WiFi 优先，其次有线 eth0：电视只插网线时 wlan0 不存在，
-            // 旧逻辑直接返回全 0，AirPlay 设备标识会变成 00:00:00:00:00:00
+            // 兜底顺序：wlan0 → eth0 → 任意非回环网卡
             NetworkInterface chosen = null;
             for (NetworkInterface nif : all) {
                 if (nif.getName().equalsIgnoreCase("wlan0")) {

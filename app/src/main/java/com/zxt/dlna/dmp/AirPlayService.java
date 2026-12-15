@@ -60,17 +60,44 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
 
     public static boolean isRunning() { return mInstance != null; }
 
+    /**
+     * 网络变化（断网重连 / 换网 / 有线无线切换）后重新广播服务。
+     * 旧的 _raop、_airplay 记录指向旧地址，必须先注销再用新地址注册，
+     * 否则手机会一直连到过期地址。
+     */
+    public static void refreshMdns() {
+        final AirPlayService inst = mInstance;
+        if (inst == null) return;
+        inst.mMdnsHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (inst.mHttpServer != null) {
+                        inst.mHttpServer.unregisterAllMdns();
+                    }
+                    inst.registerAllMdns();
+                    Log.i(TAG, "mDNS re-registered after network change, ip="
+                            + com.zxt.dlna.application.BaseApplication.getHostAddress());
+                } catch (Throwable t) {
+                    Log.w(TAG, "refreshMdns failed", t);
+                }
+            }
+        });
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         mInstance = this;
         startForegroundNotification();
-        // ★ 先起 native RAOP 层 —— 拿到端口（mDNS 注册交给 onStartCommand 统一处理）
+        // 先起 native RAOP 层 —— 拿到端口（mDNS 注册交给 onStartCommand 统一处理）
         startNativeRaop();
-        // ★ 再起 AirPlay Video HTTP Server —— Jetty 自动分配端口
+        // 再起 AirPlay Video HTTP Server —— Jetty 自动分配端口
         startAirPlayVideoHttp();
         // ★ 不在这里 registerAllMdns() —— onCreate 和 onStartCommand 会被同一个 Intent 连调
         //   注册统一在 onStartCommand(ACTION_START) 里做，保证只注册一次
+        // ★ 也不在这里显示悬浮窗：悬浮窗只属于"开机自启"这条无界面路径，
+        //   点图标启动走 UI，两条路径互不干扰
         Log.i(TAG, "AirPlayService created");
     }
 
@@ -189,7 +216,7 @@ public class AirPlayService extends Service implements AirPlayHttpServer.AirPlay
         tryRegisterMdns(0);
     }
 
-    private static final int MAX_MDNS_RETRIES = 5;
+    private static final int MAX_MDNS_RETRIES = 15;
     private final Handler mMdnsHandler = new Handler(android.os.Looper.getMainLooper());
 
     private void tryRegisterMdns(int attempt) {

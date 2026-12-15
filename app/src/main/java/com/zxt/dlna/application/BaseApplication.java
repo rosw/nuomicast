@@ -67,7 +67,176 @@ public class BaseApplication extends Application {
 		mContext = getApplicationContext();
 	    initImageLoader(getApplicationContext());
 	    initPlayerName();
+		// ★ 开机自启时不会走 StartActivity，这里先把局域网地址填上，
+		//   否则 AirPlay 的 mDNS 注册会因为 hostAddress 为空一直重试到失败
+		initHostAddress();
+		// ★ 断网 / 换网 / 有线无线切换后重新广播服务地址
+		registerNetworkMonitor();
 	    initCling();
+	}
+
+	/** 进程启动即确定本机地址（WiFi 或 有线），供 mDNS / SSDP / 描述地址使用 */
+	private void initHostAddress() {
+		try {
+			InetAddress addr = getLanIpAddress();
+			if (addr != null && !addr.isLoopbackAddress()) {
+				inetAddress = addr;
+				hostAddress = addr.getHostAddress();
+				// ★ 不能调 addr.getHostName()：它会触发 DNS 反查，
+				//   Application.onCreate 在主线程，StrictMode 会直接抛异常
+				if (hostName == null || hostName.isEmpty()) {
+					hostName = "bogon";
+				}
+				Log.i("NuomiCast", "LAN address ready: " + hostAddress);
+			} else {
+				Log.w("NuomiCast", "LAN address not ready yet (network not up?)");
+			}
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "initHostAddress failed", t);
+		}
+	}
+
+	// ============ 网络变化监听 ============
+
+	private android.net.ConnectivityManager.NetworkCallback mNetworkCallback;
+	private final android.os.Handler mNetworkHandler =
+			new android.os.Handler(android.os.Looper.getMainLooper());
+	private Runnable mNetworkRefreshTask;
+
+	/** 监听默认网络：断网、重连、切 WiFi/有线、IP 变化都会回调 */
+	private void registerNetworkMonitor() {
+		if (android.os.Build.VERSION.SDK_INT < 21) {
+			return;
+		}
+		try {
+			android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+					getSystemService(Context.CONNECTIVITY_SERVICE);
+			if (cm == null) {
+				return;
+			}
+			android.net.NetworkRequest request = new android.net.NetworkRequest.Builder()
+					.addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+					.build();
+			mNetworkCallback = new android.net.ConnectivityManager.NetworkCallback() {
+				@Override
+				public void onAvailable(android.net.Network network) {
+					scheduleNetworkRefresh("onAvailable");
+				}
+
+				@Override
+				public void onLost(android.net.Network network) {
+					scheduleNetworkRefresh("onLost");
+				}
+
+				@Override
+				public void onCapabilitiesChanged(android.net.Network network,
+						android.net.NetworkCapabilities capabilities) {
+					scheduleNetworkRefresh("onCapabilitiesChanged");
+				}
+			};
+			cm.registerNetworkCallback(request, mNetworkCallback);
+			Log.i("NuomiCast", "network monitor registered");
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "registerNetworkMonitor failed", t);
+		}
+	}
+
+	/** 网络回调很密集（一次切换会连发多条），合并成 1.5 秒后执行一次 */
+	private void scheduleNetworkRefresh(final String reason) {
+		mNetworkHandler.post(new Runnable() {
+			@Override
+			public void run() {
+				if (mNetworkRefreshTask != null) {
+					mNetworkHandler.removeCallbacks(mNetworkRefreshTask);
+				}
+				mNetworkRefreshTask = new Runnable() {
+					@Override
+					public void run() {
+						applyNetworkChange(reason);
+					}
+				};
+				mNetworkHandler.postDelayed(mNetworkRefreshTask, 1500);
+			}
+		});
+	}
+
+	/** 地址变了就重绑 SSDP 组播、重注册 AirPlay mDNS、重启 Cling 路由 */
+	private void applyNetworkChange(String reason) {
+		String oldIp = hostAddress;
+		String newIp = refreshHostAddress();
+		boolean ipChanged = oldIp == null || !oldIp.equals(newIp);
+		Log.i("NuomiCast", "network changed (" + reason + "): "
+				+ oldIp + " → " + newIp + (ipChanged ? " [IP changed]" : ""));
+
+		if (newIp == null) {
+			// 已经断网：等下一次 onAvailable 再重绑，避免绑到 127.0.0.1
+			return;
+		}
+
+		// AirPlay：重新注册 _raop / _airplay
+		try {
+			if (!com.zxt.dlna.dmp.AirPlayService.isRunning()
+					&& SettingActivity.getAirPlayOn(this)) {
+				startService(new Intent(this, com.zxt.dlna.dmp.AirPlayService.class)
+						.setAction(com.zxt.dlna.dmp.AirPlayService.ACTION_START));
+				Log.i("NuomiCast", "AirPlayService restarted after network change");
+			} else {
+				com.zxt.dlna.dmp.AirPlayService.refreshMdns();
+			}
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "airplay mdns refresh failed", t);
+		}
+
+		// DLNA：SSDP 组播 socket 绑在旧网卡上，必须重开
+		if (SettingActivity.getRenderOn(this)) {
+			startSsdpResponder();
+		}
+
+		// Cling 的 descriptorURL / 组播也绑定在旧地址上
+		if (ipChanged) {
+			restartClingRouter();
+		}
+	}
+
+	/** 强制重新探测局域网地址（网络切换后缓存会过期） */
+	public static String refreshHostAddress() {
+		hostAddress = null;
+		inetAddress = null;
+		try {
+			InetAddress addr = getLanIpAddress();
+			if (addr != null && !addr.isLoopbackAddress()) {
+				inetAddress = addr;
+				hostAddress = addr.getHostAddress();
+				// 同上：不做 DNS 反查，避免主线程网络操作
+				if (hostName == null || hostName.isEmpty()) {
+					hostName = "bogon";
+				}
+			}
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "refreshHostAddress failed", t);
+		}
+		return hostAddress;
+	}
+
+	private void restartClingRouter() {
+		try {
+			if (upnpService == null) {
+				return;
+			}
+			org.fourthline.cling.transport.Router router = upnpService.get().getRouter();
+			if (router == null) {
+				return;
+			}
+			// Cling 的 enable() 会重新发现网卡和绑定地址，先 disable 才能重建
+			if (router.isEnabled()) {
+				router.disable();
+			}
+			router.enable();
+			Log.i("NuomiCast", "Cling router restarted on "
+					+ BaseApplication.getHostAddress());
+		} catch (Throwable t) {
+			Log.w("NuomiCast", "restartClingRouter failed", t);
+		}
 	}
 
 	/**
@@ -262,7 +431,8 @@ public class BaseApplication extends Application {
 					continue;
 				}
 				for (InetAddress addr : java.util.Collections.list(nif.getInetAddresses())) {
-					if (addr.isLoopbackAddress() || addr instanceof java.net.Inet6Address) {
+					if (addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+							|| addr instanceof java.net.Inet6Address) {
 						continue;
 					}
 					if (name.startsWith("eth") || name.startsWith("wlan")) {
@@ -290,6 +460,14 @@ public class BaseApplication extends Application {
 	}
 
 	public static String getHostAddress() {
+		// 开机自启 / 切换网络后缓存可能为空或是旧值，这里补一次实时探测
+		if (hostAddress == null || hostAddress.isEmpty()) {
+			InetAddress addr = getLanIpAddress();
+			if (addr != null && !addr.isLoopbackAddress()) {
+				inetAddress = addr;
+				hostAddress = addr.getHostAddress();
+			}
+		}
 		return hostAddress;
 	}
 
