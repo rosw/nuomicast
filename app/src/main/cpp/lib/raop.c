@@ -30,6 +30,7 @@
 #include "logger.h"
 #include "compat.h"
 #include "raop_rtp_mirror.h"
+#include "threads.h"
 
 struct raop_s {
 	/* Callbacks for audio */
@@ -59,6 +60,9 @@ struct raop_s {
 	   拿不到合法 plist 就认为播放失败，随后发 /rate 0 + /stop 收场 */
 	double play_rate;       /* 当前倍速，0=暂停 */
 	double play_position;   /* 上一次确定的位置（秒） */
+	double play_duration;   /* ExoPlayer 实际时长（秒），0=未知 */
+	double play_start_pos;  /* 本次 /play 请求的 Start-Position（秒） */
+	int play_ready;         /* ExoPlayer 已 prepared 且拿到有效时长 */
 	time_t play_timestamp;  /* 上一次确定位置的时间点 */
 	time_t play_start_time; /* 最近一次 POST /play 的时间点（用于忽略旧会话迟到的 TEARDOWN） */
 	/* ★ 区分"手机熄屏/切后台"和"用户主动停止投屏"：
@@ -67,6 +71,9 @@ struct raop_s {
 	   所以 /stop 若紧跟 /rate 0，判定为熄屏，不停电视。 */
 	time_t rate0_time;      /* 最近一次 POST /rate?value=0 的时间点 */
 	time_t bg_stop_time;    /* 熄屏导致的 /stop 时间点（之后的 TEARDOWN 一并忽略） */
+	time_t manual_pause_time; /* /command 明确下发暂停的时间点，不能被熄屏恢复逻辑覆盖 */
+	time_t pause_action_time; /* /rate 0 后的 playlistRemove：无 /stop 时是手动暂停候选 */
+	mutex_handle_t playback_mutex; /* HTTP 线程与 Java JNI 线程共同访问播放状态 */
 };
 
 struct raop_conn_s {
@@ -231,6 +238,9 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 	           !strncmp(url, "/playback-info", 14)) {
 		/* iOS 轮询播放状态，必须回合法 plist，否则 sender 会 /rate 0 + /stop */
 		handler = &raop_handler_playbackinfo;
+	} else if (!strcmp(method, "POST") && !strncmp(url, "/command", 8)) {
+		/* Now Playing 的明确播放/暂停命令，优先于自动熄屏产生的 /rate 序列 */
+		handler = &raop_handler_command;
 	} else if (!strcmp(method, "POST") && !strncmp(url, "/action", 7)) {
 		handler = &raop_handler_action;
 	} else if (!strcmp(method, "POST") && !strncmp(url, "/audioMode", 10)) {
@@ -344,6 +354,7 @@ raop_init(int max_clients, raop_callbacks_t *callbacks)
 	if (!raop) {
 		return NULL;
 	}
+	MUTEX_CREATE(raop->playback_mutex);
 
 	/* Initialize the logger */
 	raop->logger = logger_init();
@@ -383,6 +394,7 @@ raop_destroy(raop_t *raop)
 		pairing_destroy(raop->pairing);
 		httpd_destroy(raop->httpd);
 		logger_destroy(raop->logger);
+		MUTEX_DESTROY(raop->playback_mutex);
 		free(raop);
 
 		/* Cleanup the network */
@@ -461,6 +473,22 @@ raop_get_callback_cls(raop_t *raop)
 {
     assert(raop);
     return raop->callbacks.cls;
+}
+
+void
+raop_set_playback_state(raop_t *raop, double position, double duration)
+{
+	assert(raop);
+	MUTEX_LOCK(raop->playback_mutex);
+	if (position >= 0.0) {
+		raop->play_position = position;
+	}
+	if (duration > 0.0) {
+		raop->play_duration = duration;
+		raop->play_ready = 1;
+	}
+	raop->play_timestamp = time(NULL);
+	MUTEX_UNLOCK(raop->playback_mutex);
 }
 
 void

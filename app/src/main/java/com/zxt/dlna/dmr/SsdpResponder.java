@@ -341,20 +341,12 @@ public class SsdpResponder {
     }
 
     private String localIp() {
-        try {
-            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
-                    mContext.getSystemService(Context.WIFI_SERVICE);
-            int ip = wm.getConnectionInfo().getIpAddress();
-            if (ip != 0) {
-                return String.format(Locale.US, "%d.%d.%d.%d",
-                        ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, (ip >> 24) & 0xff);
-            }
-        } catch (Throwable ignored) {
+        // 有线场景下 WifiManager 返回 0，统一走 BaseApplication 的网卡探测，
+        // 否则会退到 127.0.0.1，组播绑定到回环接口导致搜不到设备。
+        InetAddress addr = com.zxt.dlna.application.BaseApplication.getLanIpAddress();
+        if (addr != null) {
+            return addr.getHostAddress();
         }
-        try {
-            return InetAddress.getLocalHost().getHostAddress();
-        } catch (Throwable t) {
-            return "127.0.0.1";
-        }
+        return "127.0.0.1";
     }
 }

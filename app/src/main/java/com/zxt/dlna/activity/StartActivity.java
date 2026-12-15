@@ -2,7 +2,6 @@
 package com.zxt.dlna.activity;
 
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -22,8 +21,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
@@ -53,7 +50,9 @@ public class StartActivity extends Activity {
         public void handleMessage(Message msg) {
             switch (msg.what) {
                 case GET_IP_FAIL: {
-                    Toast.makeText(mContext, R.string.ip_get_fail, Toast.LENGTH_SHORT);
+                    Toast.makeText(mContext, R.string.ip_get_fail, Toast.LENGTH_SHORT).show();
+                    // 拿不到 IP 也要进主界面，否则应用会卡在启动页
+                    jumpToMain();
                     break;
                 }
                 case GET_IP_SUC: {
@@ -98,25 +97,17 @@ public class StartActivity extends Activity {
 
             @Override
             public void run() {
-                WifiManager wifiManager = (WifiManager) mContext.getSystemService(WIFI_SERVICE);
-                WifiInfo wifiInfo = wifiManager.getConnectionInfo();
-                int ipAddress = wifiInfo.getIpAddress();
-
-                InetAddress inetAddress;
-                Message message = new Message();
-                try {
-                    inetAddress = InetAddress.getByName(String.format("%d.%d.%d.%d",
-                            (ipAddress & 0xff), (ipAddress >> 8 & 0xff), (ipAddress >> 16 & 0xff),
-                            (ipAddress >> 24 & 0xff)));
-
-                    hostName = inetAddress.getHostName();
-                    hostAddress = inetAddress.getHostAddress();
-                    message.obj = inetAddress;
-                    message.what = GET_IP_SUC;
-                    mHandle.sendMessage(message);
-                } catch (UnknownHostException e) {
+                InetAddress inetAddress = BaseApplication.getLanIpAddress();
+                if (inetAddress == null) {
                     mHandle.sendEmptyMessage(GET_IP_FAIL);
+                    return;
                 }
+                hostName = inetAddress.getHostName();
+                hostAddress = inetAddress.getHostAddress();
+                Message message = new Message();
+                message.obj = inetAddress;
+                message.what = GET_IP_SUC;
+                mHandle.sendMessage(message);
             }
         }).start();
 

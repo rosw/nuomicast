@@ -150,6 +150,14 @@ Java_com_zxt_dlna_dmp_RaopServer_getPort(JNIEnv* env, jobject object, jlong opaq
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_zxt_dlna_dmp_RaopServer_setPlaybackState(JNIEnv* env, jobject object, jlong opaque,
+                                                   jdouble position, jdouble duration) {
+    if (opaque == 0) return;
+    auto *raop_server = (raop_server_t *) (void *) opaque;
+    raop_server_set_playback_state(raop_server, position, duration);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_zxt_dlna_dmp_RaopServer_stop(JNIEnv* env, jobject object, jlong opaque) {
     if (opaque == 0) return;
     auto * raop_server = (raop_server_t *) (void *) opaque;

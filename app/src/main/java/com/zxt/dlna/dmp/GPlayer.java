@@ -590,6 +590,10 @@ public class GPlayer extends Activity implements
         int cur = mPlayerEngine.getCurrentPosition();
         int dur = mPlayerEngine.getDuration();
         int target = Math.max(0, Math.min(dur > 0 ? dur : cur + deltaMs, cur + deltaMs));
+        if (dur > 0 && mSeekBarProgress.getMax() != dur) {
+            mSeekBarProgress.setMax(dur);
+            mTextViewLength.setText(Utils.secToTime(dur / 1000));
+        }
         mPlayerEngine.seekTo(target);
         if (mMediaListener != null) mMediaListener.positionChanged(target);
         // 刷新进度条显示
@@ -946,6 +950,14 @@ public class GPlayer extends Activity implements
         return mPlayerEngine != null && mPlayerEngine.isPlaying();
     }
 
+    private void syncAirPlayPlaybackState() {
+        if (!mIsAirPlayMode || mPlayerEngine == null) return;
+        RaopServer raopServer = RaopServer.getInstance();
+        if (raopServer == null) return;
+        raopServer.updatePlaybackState(mPlayerEngine.getCurrentPosition(),
+                mPlayerEngine.getDuration());
+    }
+
     // ============ Handler ============
 
     private Handler mHandler = new Handler() {
@@ -958,10 +970,13 @@ public class GPlayer extends Activity implements
                     break;
 
                 case MSG_PROGRESS_UPDATE:
-                    if (mPlayerEngine == null || !mPlayerEngine.isPlaying()) break;
+                    // BUFFERING/暂停时也要刷新：起播 seek 会短暂进入 BUFFERING，
+                    // 直接 break 会让 SeekBar 停在默认 max=100，并中断 iPhone 进度同步。
+                    if (mPlayerEngine == null) break;
 
                     int position = mPlayerEngine.getCurrentPosition();
                     int duration = mPlayerEngine.getDuration();
+                    syncAirPlayPlaybackState();
 
                     if (mMediaListener != null) {
                         mMediaListener.positionChanged(position);

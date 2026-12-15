@@ -61,6 +61,8 @@ const char *raop_get_device_name(raop_t *raop);
 void raop_set_device_id(raop_t *raop, const char *device_id);
 const char *raop_get_device_id(raop_t *raop);
 void *raop_get_callback_cls(raop_t *raop);
+/* Java 播放器的真实状态，供 /playback-info 回报给 iOS */
+void raop_set_playback_state(raop_t *raop, double position, double duration);
 int raop_start(raop_t *raop, unsigned short *port);
 int raop_is_running(raop_t *raop);
 void raop_stop(raop_t *raop);

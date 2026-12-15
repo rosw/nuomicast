@@ -400,8 +400,35 @@ raop_handler_scrub(raop_conn_t *conn,
 	if (conn->raop->callbacks.control_process) {
 		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 3, pos);
 	}
+	MUTEX_LOCK(conn->raop->playback_mutex);
 	conn->raop->play_position = pos;
 	conn->raop->play_timestamp = time(NULL);
+	conn->raop->play_start_pos = 0.0;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
+}
+
+/* 统一执行播放/暂停：先更新状态，再异步通知 Java，避免 JNI 回写被旧值覆盖。 */
+static void
+raop_apply_rate(raop_conn_t *conn, float rate)
+{
+	double pos = raop_current_position(conn);
+	time_t now = time(NULL);
+	MUTEX_LOCK(conn->raop->playback_mutex);
+	conn->raop->play_position = pos;
+	conn->raop->play_timestamp = now;
+	conn->raop->play_rate = rate;
+	if (rate <= 0.5f) {
+		conn->raop->rate0_time = now;
+	} else {
+		conn->raop->rate0_time = 0;
+		conn->raop->manual_pause_time = 0;
+		conn->raop->pause_action_time = 0;
+		conn->raop->bg_stop_time = 0;
+	}
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
+	if (conn->raop->callbacks.control_process) {
+		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, rate > 0.5f ? 1 : 0, rate);
+	}
 }
 
 /* AirPlay Video: POST /rate —— 1 播放 / 0 暂停 */
@@ -413,17 +440,7 @@ raop_handler_rate(raop_conn_t *conn,
 	const char *url = http_request_get_url(request);
 	float rate = raop_url_get_param(url, "value", 1.0f);
 	logger_log(conn->raop->logger, LOGGER_INFO, "POST /rate value = %.2f", rate);
-	/* ★ 记录暂停时刻：熄屏时 iPhone 会紧跟一个 /stop，用它来区分主动暂停和熄屏 */
-	if (rate <= 0.5f) {
-		conn->raop->rate0_time = time(NULL);
-	}
-	if (conn->raop->callbacks.control_process) {
-		conn->raop->callbacks.control_process(conn->raop->callbacks.cls, rate > 0.5f ? 1 : 0, rate);
-	}
-	/* 换倍速前先把位置基准结算到当前，再起新的计时起点 */
-	conn->raop->play_position = raop_current_position(conn);
-	conn->raop->play_timestamp = time(NULL);
-	conn->raop->play_rate = rate;
+	raop_apply_rate(conn, rate);
 }
 
 /* AirPlay Video: POST /stop —— 停止播放 */
@@ -433,25 +450,48 @@ raop_handler_stop(raop_conn_t *conn,
                   char **response_data, int *response_datalen)
 {
 	time_t now = time(NULL);
-	/* ★★ 手机熄屏/切后台：iPhone 先发 /rate 0，紧接着（几十毫秒内）发 /stop 把整场会话拆掉。
-	   如果照做，电视会立刻退回主界面 —— 但用户期望的是"手机熄屏，电视继续播"。
-	   所以 /stop 紧跟 /rate 0 时判定为熄屏，既不停 Java 播放，还把刚才 /rate 0 造成的暂停恢复回来。 */
-	if (conn->raop->rate0_time != 0 &&
-	    now >= conn->raop->rate0_time &&
-	    now - conn->raop->rate0_time <= 2) {
+	time_t rate0_time;
+	time_t manual_pause_time;
+	double play_rate;
+	MUTEX_LOCK(conn->raop->playback_mutex);
+	rate0_time = conn->raop->rate0_time;
+	manual_pause_time = conn->raop->manual_pause_time;
+	play_rate = conn->raop->play_rate;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
+
+	/* /command 明确暂停后，iOS 有时仍补发 /stop + TEARDOWN；这些拆除请求忽略，
+	   但绝不能再强制恢复播放，否则锁屏卡片的手动暂停会被吃掉。 */
+	if (manual_pause_time != 0 && play_rate <= 0.0) {
+		MUTEX_LOCK(conn->raop->playback_mutex);
 		conn->raop->bg_stop_time = now;
-		conn->raop->play_position = raop_current_position(conn);
-		conn->raop->play_rate = 1.0;
-		conn->raop->play_timestamp = now;
+		conn->raop->rate0_time = 0;
+		MUTEX_UNLOCK(conn->raop->playback_mutex);
 		logger_log(conn->raop->logger, LOGGER_INFO,
-		           "POST /stop ignored: 手机熄屏/切后台（紧随 /rate 0），电视继续播放");
-		if (conn->raop->callbacks.control_process) {
-			conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 1, 1.0f);
-		}
+		           "POST /stop ignored: 保留 /command 的手动暂停状态");
 		return;
 	}
+
+	/* 没有明确手动暂停时，/rate 0 紧跟 /stop 是熄屏/切后台的自动拆除序列。
+	   只忽略这次停止，保留当前播放状态——不再强制恢复播放，
+	   否则遥控器/锁屏卡片刚按下的暂停会被立刻覆盖。 */
+	if (rate0_time != 0 && now >= rate0_time && now - rate0_time <= 2) {
+		double pos = raop_current_position(conn);
+		MUTEX_LOCK(conn->raop->playback_mutex);
+		conn->raop->bg_stop_time = now;
+		conn->raop->play_position = pos;
+		conn->raop->rate0_time = 0;
+		conn->raop->pause_action_time = 0;
+		MUTEX_UNLOCK(conn->raop->playback_mutex);
+		logger_log(conn->raop->logger, LOGGER_INFO,
+		           "POST /stop ignored: 手机熄屏/切后台（紧随 /rate 0），保持当前状态");
+		return;
+	}
+	MUTEX_LOCK(conn->raop->playback_mutex);
 	conn->raop->rate0_time = 0;
 	conn->raop->bg_stop_time = 0;
+	conn->raop->manual_pause_time = 0;
+	conn->raop->pause_action_time = 0;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
 	logger_log(conn->raop->logger, LOGGER_INFO, "POST /stop → 通知 Java 退出播放");
 	logger_log(conn->raop->logger, LOGGER_INFO,
 	           "POST /stop headers: sessionID=%s contentType=%s",
@@ -566,80 +606,165 @@ raop_handler_play(raop_conn_t *conn,
 	if (url && conn->raop->callbacks.play_process) {
 		conn->raop->callbacks.play_process(conn->raop->callbacks.cls, url, start_pos);
 	}
-	/* 记录播放状态，供 GET /playback-info 回报 */
+	/* 记录播放状态，供 GET /playback-info 回报；真实时长等 ExoPlayer prepared 后由 JNI 写入。 */
+	MUTEX_LOCK(conn->raop->playback_mutex);
 	conn->raop->play_rate = 1.0;
 	conn->raop->play_position = start_pos;
+	conn->raop->play_start_pos = start_pos;
+	conn->raop->play_duration = 0.0;
+	conn->raop->play_ready = 0;
 	conn->raop->play_timestamp = time(NULL);
 	/* ★ 记录本次播放的起点时间：TEARDOWN 用它区分"旧会话迟到的 teardown" */
 	conn->raop->play_start_time = conn->raop->play_timestamp;
 	/* 新一场播放开始 → 清掉上一场的暂停/熄屏标记 */
 	conn->raop->rate0_time = 0;
 	conn->raop->bg_stop_time = 0;
+	conn->raop->manual_pause_time = 0;
+	conn->raop->pause_action_time = 0;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
 	http_response_add_header(response, "Content-Type", "text/plain");
 }
 
-/* 当前播放位置（秒）：以最后一次确定的位置 + 经过的时间 × 倍速 估算 */
+/* 当前播放位置只采用 ExoPlayer 每 500ms 同步的真实值。
+   不再按墙钟估算，否则起播 seek、缓冲和暂停时位置都会与播放器不一致。 */
 static double
 raop_current_position(raop_conn_t *conn)
 {
-	double elapsed;
-	if (conn->raop->play_rate <= 0.0) {
-		return conn->raop->play_position;
-	}
-	elapsed = difftime(time(NULL), conn->raop->play_timestamp);
-	if (elapsed < 0) {
-		elapsed = 0;
-	}
-	return conn->raop->play_position + elapsed * conn->raop->play_rate;
+	double position;
+	MUTEX_LOCK(conn->raop->playback_mutex);
+	position = conn->raop->play_position;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
+	return position;
 }
 
-/* AirPlay Video: GET /playback-info —— iOS 会一直轮询它。
-   之前走 UNHANDLED（200 但没有 body），sender 解析失败 → /rate 0 + /stop，
-   表现就是"投了几秒就退出"。这里按参考实现回一份完整的播放状态 plist。 */
+/* AirPlay Video: GET /playback-info —— 时长和可 seek 区间必须来自真实播放器。
+   全 0 会让 Now Playing 把手动暂停当成 playlistRemove，直接拆除会话。 */
 static void
 raop_handler_playbackinfo(raop_conn_t *conn,
                           http_request_t *request, http_response_t *response,
                           char **response_data, int *response_datalen)
 {
 	double pos = raop_current_position(conn);
-	double rate = conn->raop->play_rate;
-	char *xml = malloc(1024);
+	double rate;
+	double duration;
+	double start_pos;
+	int ready;
+	time_t play_start_time;
+	char *xml = malloc(2048);
 	if (!xml) {
 		return;
 	}
-	/* duration = 0：投屏的 HLS 多是直播/未知时长，sender 不会因此判失败 */
-	*response_datalen = snprintf(xml, 1024,
+	MUTEX_LOCK(conn->raop->playback_mutex);
+	rate = conn->raop->play_rate;
+	duration = conn->raop->play_duration;
+	start_pos = conn->raop->play_start_pos;
+	play_start_time = conn->raop->play_start_time;
+	/* ★ 会话建立后 readyToPlay 恒为 1：ExoPlayer 尚未 prepared 的瞬间回 0
+	   会让 iOS 认为条目不可播，直接发 playlistRemove 移除 Now Playing 卡片。 */
+	ready = play_start_time != 0 ? 1 : 0;
+	MUTEX_UNLOCK(conn->raop->playback_mutex);
+
+	/* ★ 起播阶段 ExoPlayer 还没 seek 到 Start-Position 时位置会是 0，
+	   若照实上报，iOS 看到位置从 117.96 倒回 0 会立刻 /rate 0 + /stop 拆掉会话。
+	   因此本次播放开始后的 20 秒内不允许位置回退到 Start-Position 之前。 */
+	if (start_pos > 0.5 && pos + 0.5 < start_pos && play_start_time != 0 &&
+	    difftime(time(NULL), play_start_time) < 20) {
+		pos = start_pos;
+	}
+	*response_datalen = snprintf(xml, 2048,
 	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
 	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
 	    "<plist version=\"1.0\">\n"
 	    "<dict>\n"
 	    "\t<key>duration</key>\n"
-	    "\t<real>0.0</real>\n"
+	    "\t<real>%.3f</real>\n"
 	    "\t<key>position</key>\n"
 	    "\t<real>%.3f</real>\n"
 	    "\t<key>rate</key>\n"
 	    "\t<real>%.1f</real>\n"
 	    "\t<key>readyToPlay</key>\n"
-	    "\t<integer>1</integer>\n"
+	    "\t<integer>%d</integer>\n"
 	    "\t<key>playbackBufferEmpty</key>\n"
-	    "\t<integer>0</integer>\n"
+	    "\t<integer>%d</integer>\n"
 	    "\t<key>playbackBufferFull</key>\n"
 	    "\t<integer>0</integer>\n"
 	    "\t<key>playbackLikelyToKeepUp</key>\n"
-	    "\t<integer>1</integer>\n"
+	    "\t<integer>%d</integer>\n"
 	    "\t<key>loadedTimeRanges</key>\n"
 	    "\t<array><dict><key>start</key><real>0.0</real>"
-	    "<key>duration</key><real>0.0</real></dict></array>\n"
+	    "<key>duration</key><real>%.3f</real></dict></array>\n"
 	    "\t<key>seekableTimeRanges</key>\n"
 	    "\t<array><dict><key>start</key><real>0.0</real>"
-	    "<key>duration</key><real>0.0</real></dict></array>\n"
+	    "<key>duration</key><real>%.3f</real></dict></array>\n"
 	    "</dict>\n"
-	    "</plist>", pos, rate);
+	    "</plist>", duration, pos, rate, ready, !ready, ready, duration, duration);
 	*response_data = xml;
 	http_response_add_header(response, "Content-Type", "text/x-apple-plist+xml");
 	logger_log(conn->raop->logger, LOGGER_DEBUG,
-	           "GET /playback-info position=%.3f rate=%.1f", pos, rate);
+	           "GET /playback-info position=%.3f duration=%.3f rate=%.1f ready=%d",
+	           pos, duration, rate, ready);
+}
+
+/* Now Playing 的显式控制通道。与熄屏自动产生的 /rate + /stop 序列分开处理。 */
+static void
+raop_handler_command(raop_conn_t *conn,
+                     http_request_t *request, http_response_t *response,
+                     char **response_data, int *response_datalen)
+{
+	const char *body;
+	int bodylen = 0;
+	plist_t root = NULL;
+	plist_t type_node;
+	char *type = NULL;
+	float rate;
+
+	body = http_request_get_data(request, &bodylen);
+	if (!body || bodylen <= 8 || strncmp(body, "bplist00", 8)) {
+		logger_log(conn->raop->logger, LOGGER_WARNING, "POST /command: unsupported body len=%d", bodylen);
+		return;
+	}
+	plist_from_bin(body, (uint32_t) bodylen, &root);
+	if (!root) {
+		logger_log(conn->raop->logger, LOGGER_WARNING, "POST /command: invalid bplist");
+		return;
+	}
+	type_node = plist_dict_get_item(root, "type");
+	if (!type_node) {
+		type_node = plist_dict_get_item(root, "command");
+	}
+	if (type_node && PLIST_IS_STRING(type_node)) {
+		plist_get_string_val(type_node, &type);
+	}
+	if (!type) {
+		logger_log(conn->raop->logger, LOGGER_WARNING, "POST /command: missing type");
+		plist_free(root);
+		return;
+	}
+
+	if (!strcasecmp(type, "play")) {
+		rate = 1.0f;
+	} else if (!strcasecmp(type, "pause")) {
+		rate = 0.0f;
+	} else if (!strcasecmp(type, "playpause")) {
+		MUTEX_LOCK(conn->raop->playback_mutex);
+		rate = conn->raop->play_rate > 0.5 ? 0.0f : 1.0f;
+		MUTEX_UNLOCK(conn->raop->playback_mutex);
+	} else {
+		logger_log(conn->raop->logger, LOGGER_INFO, "POST /command ignored type=%s", type);
+		free(type);
+		plist_free(root);
+		return;
+	}
+	logger_log(conn->raop->logger, LOGGER_INFO, "POST /command type=%s → rate=%.1f", type, rate);
+	if (rate <= 0.5f) {
+		MUTEX_LOCK(conn->raop->playback_mutex);
+		conn->raop->manual_pause_time = time(NULL);
+		MUTEX_UNLOCK(conn->raop->playback_mutex);
+	}
+	free(type);
+	plist_free(root);
+	raop_apply_rate(conn, rate);
 }
 
 /* AirPlay Video: POST /action —— sender 用来下发 unhandledURLResponse 等动作，
@@ -665,6 +790,32 @@ raop_handler_action(raop_conn_t *conn,
 		}
 		hexbuf[dump * 3] = '\0';
 		logger_log(conn->raop->logger, LOGGER_INFO, "POST /action body hex = %s", hexbuf);
+	}
+	if (body && bodylen > 8 && !strncmp(body, "bplist00", 8)) {
+		plist_t root = NULL;
+		plist_from_bin(body, (uint32_t) bodylen, &root);
+		if (root) {
+			plist_t type_node = plist_dict_get_item(root, "type");
+			char *type = NULL;
+			if (type_node && PLIST_IS_STRING(type_node)) {
+				plist_get_string_val(type_node, &type);
+			}
+			if (type && !strcmp(type, "playlistRemove")) {
+				time_t now = time(NULL);
+				MUTEX_LOCK(conn->raop->playback_mutex);
+				if (conn->raop->rate0_time != 0 &&
+				    now >= conn->raop->rate0_time &&
+				    now - conn->raop->rate0_time <= 2 &&
+				    conn->raop->play_rate <= 0.0) {
+					conn->raop->pause_action_time = now;
+					logger_log(conn->raop->logger, LOGGER_INFO,
+					           "playlistRemove followed /rate 0: 等待 /stop 区分自动熄屏与手动暂停");
+				}
+				MUTEX_UNLOCK(conn->raop->playback_mutex);
+			}
+			free(type);
+			plist_free(root);
+		}
 	}
 }
 
@@ -1088,19 +1239,40 @@ raop_handler_teardown(raop_conn_t *conn,
 		   切设备 / 退出重进都无反应；但电视其实还在播（因为 GPlayer 没被停），
 		   这正是"电视在播、APP 显示未在播放"的根因。 */
 		time_t now = time(NULL);
-		/* ★ 刚发生过"熄屏导致的 /stop"，紧接着的 TEARDOWN 也是同一场拆除 —— 一并忽略，
-		   否则电视又会被叫停 */
-		int bg_stop = (conn->raop->bg_stop_time != 0 &&
-		               now >= conn->raop->bg_stop_time &&
-		               now - conn->raop->bg_stop_time <= 10);
-		if (bg_stop) {
+		time_t bg_stop_time;
+		time_t pause_action_time;
+		time_t play_start_time;
+		double play_rate;
+		MUTEX_LOCK(conn->raop->playback_mutex);
+		bg_stop_time = conn->raop->bg_stop_time;
+		pause_action_time = conn->raop->pause_action_time;
+		play_start_time = conn->raop->play_start_time;
+		play_rate = conn->raop->play_rate;
+		MUTEX_UNLOCK(conn->raop->playback_mutex);
+
+		/* 手动锁屏暂停：/rate 0 + playlistRemove 后没有 /stop，约 2 秒才发 TEARDOWN。
+		   这时必须保留 GPlayer 和 rate=0，第二张锁屏卡片才能继续控制。 */
+		if (pause_action_time != 0 && play_rate <= 0.0 &&
+		    now >= pause_action_time && now - pause_action_time <= 10) {
+			MUTEX_LOCK(conn->raop->playback_mutex);
+			conn->raop->bg_stop_time = now;
+			conn->raop->pause_action_time = 0;
+			conn->raop->rate0_time = 0;
+			MUTEX_UNLOCK(conn->raop->playback_mutex);
 			logger_log(conn->raop->logger, LOGGER_INFO,
-			           "TEARDOWN ignored: 属于手机熄屏的会话拆除，电视继续播放");
+			           "TEARDOWN ignored: 手动暂停后的 playlistRemove，保留暂停状态与播放器");
 			return;
 		}
-		int ignore = (conn->raop->play_start_time != 0 &&
-		              now >= conn->raop->play_start_time &&
-		              now - conn->raop->play_start_time <= 3);
+
+		/* 自动熄屏：playlistRemove 后还有 /stop，/stop 已恢复播放并设置 bg_stop_time。 */
+		int bg_stop = (bg_stop_time != 0 && now >= bg_stop_time && now - bg_stop_time <= 10);
+		if (bg_stop) {
+			logger_log(conn->raop->logger, LOGGER_INFO,
+			           "TEARDOWN ignored: 属于手机熄屏/手动暂停的会话拆除，保留当前播放状态");
+			return;
+		}
+		int ignore = (play_start_time != 0 &&
+		              now >= play_start_time && now - play_start_time <= 3);
 		if (ignore) {
 			logger_log(conn->raop->logger, LOGGER_INFO,
 			           "TEARDOWN ignored: 新 /play 才开始 %ld 秒，属于旧会话，保留播放状态",
@@ -1108,10 +1280,18 @@ raop_handler_teardown(raop_conn_t *conn,
 		} else {
 			/* 真正的会话结束：清空播放状态，否则下一场 /playback-info 会带上一场的
 			   position/rate，sender 会认为接收端状态不对而不肯继续 */
+			MUTEX_LOCK(conn->raop->playback_mutex);
 			conn->raop->play_rate = 0.0;
 			conn->raop->play_position = 0.0;
+			conn->raop->play_duration = 0.0;
+			conn->raop->play_ready = 0;
 			conn->raop->play_timestamp = now;
 			conn->raop->play_start_time = 0;
+			conn->raop->rate0_time = 0;
+			conn->raop->bg_stop_time = 0;
+			conn->raop->manual_pause_time = 0;
+			conn->raop->pause_action_time = 0;
+			MUTEX_UNLOCK(conn->raop->playback_mutex);
 			logger_log(conn->raop->logger, LOGGER_INFO, "TEARDOWN → 通知 Java 停止播放");
 			if (conn->raop->callbacks.control_process) {
 				conn->raop->callbacks.control_process(conn->raop->callbacks.cls, 2, 0.0f);

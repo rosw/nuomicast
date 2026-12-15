@@ -114,13 +114,13 @@ public class IndexActivity extends AppCompatActivity {
                 .getString("player_name", getString(R.string.player_name_local));
         mTvPlayerName.setText(name);
 
-        // IP
+        // IP（WiFi 或 有线，统一显示为网络地址）
         String ip = BaseApplication.getHostAddress();
         if (ip != null && !ip.isEmpty()) {
-            mTvNetworkStatus.setText("WiFi: " + ip);
+            mTvNetworkStatus.setText("网络: " + ip);
             mTvNetworkStatus.setTextColor(0xff88cc88);
         } else {
-            mTvNetworkStatus.setText("WiFi: 未连接");
+            mTvNetworkStatus.setText("网络: 未连接");
             mTvNetworkStatus.setTextColor(0xffcc8888);
         }
 

@@ -233,6 +233,62 @@ public class BaseApplication extends Application {
 		return inetAddress;
 	}
 
+	/**
+	 * 取本机局域网 IPv4：WiFi 优先，其次有线（eth0），最后任意非回环 IPv4。
+	 * 电视只插网线时 WifiManager 返回 0，旧逻辑会拼出 0.0.0.0，
+	 * 导致 DLNA 描述地址 / AirPlay 服务地址全部失效。
+	 */
+	public static InetAddress getLanIpAddress() {
+		try {
+			WifiManager wifiManager = (WifiManager) mContext.getSystemService(WIFI_SERVICE);
+			WifiInfo wifiInfo = wifiManager.getConnectionInfo();
+			int ipAddress = wifiInfo.getIpAddress();
+			if (ipAddress != 0) {
+				return InetAddress.getByName(String.format(java.util.Locale.US, "%d.%d.%d.%d",
+						(ipAddress & 0xff), (ipAddress >> 8 & 0xff),
+						(ipAddress >> 16 & 0xff), (ipAddress >> 24 & 0xff)));
+			}
+		} catch (Throwable ignored) {
+		}
+
+		InetAddress fallback = null;
+		try {
+			for (java.net.NetworkInterface nif :
+					java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+				String name = nif.getName().toLowerCase(java.util.Locale.US);
+				if (!nif.isUp() || nif.isLoopback()
+						|| name.startsWith("p2p") || name.startsWith("rmnet")
+						|| name.startsWith("dummy") || name.startsWith("tun")) {
+					continue;
+				}
+				for (InetAddress addr : java.util.Collections.list(nif.getInetAddresses())) {
+					if (addr.isLoopbackAddress() || addr instanceof java.net.Inet6Address) {
+						continue;
+					}
+					if (name.startsWith("eth") || name.startsWith("wlan")) {
+						return addr;
+					}
+					if (fallback == null) {
+						fallback = addr;
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		if (fallback != null) {
+			return fallback;
+		}
+
+		try {
+			InetAddress local = InetAddress.getLocalHost();
+			if (local != null && !local.isLoopbackAddress()) {
+				return local;
+			}
+		} catch (Throwable ignored) {
+		}
+		return null;
+	}
+
 	public static String getHostAddress() {
 		return hostAddress;
 	}

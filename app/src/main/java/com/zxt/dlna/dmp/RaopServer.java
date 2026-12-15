@@ -477,9 +477,19 @@ public class RaopServer implements SurfaceHolder.Callback {
 
     public boolean isStarted() { return mServerId != 0; }
 
+    /** 把 PlayerEngine 的真实进度和时长同步给 native /playback-info。 */
+    public void updatePlaybackState(int positionMs, int durationMs) {
+        long serverId = mServerId;
+        if (serverId == 0) return;
+        setPlaybackState(serverId,
+                Math.max(0, positionMs) / 1000.0,
+                durationMs > 0 ? durationMs / 1000.0 : 0.0);
+    }
+
     // ============ JNI ============
 
     private native long start(String deviceName, byte[] hdAddr, int airplayPort);
     private native void stop(long serverId);
     private native int getPort(long serverId);
+    private native void setPlaybackState(long serverId, double position, double duration);
 }

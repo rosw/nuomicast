@@ -66,6 +66,8 @@ raop_server_init(void *cls, audio_data_callback audio_callback, video_data_callb
 int raop_server_start(raop_server_t *raop_server, const char *device_name, char *hw_addr,
                       int hw_addr_len);
 int raop_server_get_port(raop_server_t *raop_server);
+void raop_server_set_playback_state(raop_server_t *raop_server, double position,
+                                    double duration);
 void *raop_server_get_cls(raop_server_t *raop_server);
 void raop_server_stop(raop_server_t *raop_server);
 void raop_server_destroy(raop_server_t *raop_server);

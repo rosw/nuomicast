@@ -135,7 +135,8 @@ raop_server_start(raop_server_t* raop_server, const char* device_name, char* hw_
         int i, started = -1;
         for (i = 0; i < (int)(sizeof(try_ports) / sizeof(try_ports[0])); i++) {
             unsigned short p = try_ports[i];
-            if (raop_start(raop_server->raop, &p) == 0) {
+            /* 注意 raop_start/httpd_start 成功返回 1（0 表示"已在运行"），失败返回 -1/-2 */
+            if (raop_start(raop_server->raop, &p) > 0) {
                 port = p;
                 started = 0;
                 break;
@@ -199,6 +200,15 @@ int
 raop_server_get_port(raop_server_t* raop_server)
 {
     return raop_get_port(raop_server->raop);
+}
+
+void
+raop_server_set_playback_state(raop_server_t *raop_server, double position,
+                               double duration)
+{
+    if (raop_server && raop_server->raop) {
+        raop_set_playback_state(raop_server->raop, position, duration);
+    }
 }
 
 void*

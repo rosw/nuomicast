@@ -59,14 +59,36 @@ public class NetUtils {
     public static byte[] getLocalMacAddress2() {
         try {
             List<NetworkInterface> all = Collections.list(NetworkInterface.getNetworkInterfaces());
+            // WiFi 优先，其次有线 eth0：电视只插网线时 wlan0 不存在，
+            // 旧逻辑直接返回全 0，AirPlay 设备标识会变成 00:00:00:00:00:00
+            NetworkInterface chosen = null;
             for (NetworkInterface nif : all) {
-                if (!nif.getName().equalsIgnoreCase("wlan0")) continue;
-                byte[] macBytes = nif.getHardwareAddress();
-                if (macBytes == null) {
-                    continue;
+                if (nif.getName().equalsIgnoreCase("wlan0")) {
+                    chosen = nif;
+                    break;
                 }
-                return macBytes;
-
+            }
+            if (chosen == null) {
+                for (NetworkInterface nif : all) {
+                    if (nif.getName().equalsIgnoreCase("eth0")) {
+                        chosen = nif;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                for (NetworkInterface nif : all) {
+                    if (!nif.isLoopback() && nif.getHardwareAddress() != null) {
+                        chosen = nif;
+                        break;
+                    }
+                }
+            }
+            if (chosen != null) {
+                byte[] macBytes = chosen.getHardwareAddress();
+                if (macBytes != null && macBytes.length > 0) {
+                    return macBytes;
+                }
             }
         } catch (Exception e) {
             e.printStackTrace();
